@@ -68,6 +68,12 @@ function makeTile(s) {
   const cwd = el('span', 'cwd');
   const status = el('span', 'status');
   const toMain = el('button', 'toMain', 'Make main');
+  const redo = el('button', 'redo', '↻');
+  redo.title = 'Redraw this tile';
+  redo.addEventListener('click', (e) => {
+    e.stopPropagation();
+    refreshTile(s.id);
+  });
   const zoom = el('button', 'zoom', 'Full');
   const close = el('button', '', '✕');
   toMain.title = 'Put this agent in the main spot (⌘⇧↩)';
@@ -77,7 +83,7 @@ function makeTile(s) {
   });
   zoom.title = 'Fill the window (⌘↩)';
   close.title = 'Hide this tile, or close an agent started here (⌘W)';
-  head.append(num, name, cwd, status, toMain, zoom, close);
+  head.append(num, name, cwd, status, toMain, redo, zoom, close);
   const body = el('div', 'body');
   const note = el('div', 'note');
   note.hidden = true;
@@ -189,11 +195,46 @@ function fitTile(id) {
   const { cols, rows } = t.term;
   if (!t.opened) {
     t.opened = true;
+    t.size = `${cols}x${rows}`;
     api.send({ t: 'open', id, cols, rows });
-  } else {
+  } else if (t.size !== `${cols}x${rows}`) {
+    t.size = `${cols}x${rows}`;
     api.send({ t: 'resize', id, cols, rows });
+    // Once the size settles, redraw from scratch: a resize re-wraps old text in the
+    // terminal while the agent repaints only what it thinks changed, and the two drift.
+    clearTimeout(t.settle);
+    t.settle = setTimeout(() => refreshTile(id), 400);
   }
 }
+
+/**
+ * Redraw a tile from scratch: clear it, and nudge the program's size by a column and
+ * back, which makes Claude (and most full-screen programs) draw everything again.
+ */
+function refreshTile(id) {
+  const t = tiles.get(id);
+  if (!t || !t.opened || t.exited) return;
+  const { cols, rows } = t.term;
+  t.term.reset();
+  api.send({ t: 'resize', id, cols: Math.max(2, cols - 1), rows });
+  setTimeout(() => api.send({ t: 'resize', id, cols, rows }), 120);
+}
+
+function refreshAll() {
+  for (const id of state.order) refreshTile(id);
+}
+
+// Coming back to the window (from another app, or another macOS user): redraw, as the
+// display may have changed size or gone to sleep meanwhile.
+let lastAway = 0;
+window.addEventListener('blur', () => (lastAway = Date.now()));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) lastAway = Date.now();
+  else setTimeout(refreshAll, 300);
+});
+window.addEventListener('focus', () => {
+  if (lastAway && Date.now() - lastAway > 20000) setTimeout(refreshAll, 300);
+});
 
 function restart(id) {
   const t = tiles.get(id);
@@ -666,7 +707,11 @@ api.onCommand((c) => {
   else if (c.t === 'cycle') cycle(c.step);
   else if (c.t === 'view') setView(c.view);
   else if (c.t === 'zoom') toggleZoom();
-  else if (c.t === 'toMain') makeMain(); else if (c.t === 'pip') {
+  else if (c.t === 'toMain') makeMain();
+  else if (c.t === 'refresh') {
+    refreshAll();
+    flash('Redrew every tile');
+  } else if (c.t === 'pip') {
     state.pip = !state.pip;
     localStorage.setItem('pip', state.pip ? '1' : '0');
     render();
@@ -694,6 +739,10 @@ document.addEventListener('pip', () => {
   render();
 });
 $('#list').addEventListener('click', openList);
+$('#refresh').addEventListener('click', () => {
+  refreshAll();
+  flash('Redrew every tile');
+});
 $('#launch').addEventListener('click', openLaunch);
 window.addEventListener('resize', () => render());
 // Dropped somewhere that is not a tile: do not open the file in the window.

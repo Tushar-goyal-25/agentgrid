@@ -73,6 +73,8 @@ function menu() {
         { type: 'separator' },
         { label: 'Blank Tile (for a PiP video)', accelerator: 'CmdOrCtrl+E', click: send('pip') },
         { type: 'separator' },
+        { label: 'Redraw Every Tile', accelerator: 'CmdOrCtrl+R', click: send('refresh') },
+        { type: 'separator' },
         { label: 'Bigger Text', accelerator: 'CmdOrCtrl+Plus', click: send('font', { step: 1 }) },
         { label: 'Smaller Text', accelerator: 'CmdOrCtrl+-', click: send('font', { step: -1 }) },
         { type: 'separator' },

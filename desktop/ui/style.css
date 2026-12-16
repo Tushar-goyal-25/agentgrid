@@ -88,3 +88,7 @@ button.primary { background: #2f5d8f; border-color: #3d73ad; }
 .row .action { flex: none; font-size: 11.5px; color: #6c6c76; opacity: 0; }
 .row.cur .action { opacity: 1; color: #9a9aa6; }
 .none { padding: 30px; text-align: center; color: var(--dim); }
+/* The bar's buttons keep their size; the tabs and the message give way first. */
+#bar button, #views { flex: none; white-space: nowrap; }
+#flash { flex: 0 1 auto; min-width: 0; }
+.tab { min-width: 0; flex: 0 1 auto; }

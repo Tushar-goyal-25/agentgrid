@@ -29,6 +29,7 @@ the tile you are in; the app's own keys all use ⌘.
 | ⌘L, or ← on an empty Claude input line | Every session, running and past, Claude and Codex: search, go to one, or open a past one in a new tile |
 | ⌘W | Hide the tile (an agent started here is closed) |
 | ⌘E | Blank tile for a picture-in-picture video |
+| ⌘R, or ↻ | Redraw every tile, or one (also done by itself after a resize or when you come back) |
 | ⌘+ / ⌘- | Bigger / smaller text |
 
 Drop a file on a tile and its path goes to that agent. Outlines are each session's own
