@@ -283,6 +283,7 @@ export function main(argv) {
     provider,
     hidden: o.demo ? [] : loadHidden(),
     readHidden: o.demo ? undefined : loadHidden,
+    claudeBin: o.claude,
     onHidden: o.demo ? undefined : saveHidden,
     leader,
     view: o.view,

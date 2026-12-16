@@ -1,6 +1,19 @@
 // The grid itself: keeps one tile per agent, draws them, and routes keys and mouse.
 
 import { StringDecoder } from 'node:string_decoder';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const SRC = fileURLToPath(new URL('.', import.meta.url));
+const STARTED = Date.now();
+/** True once agentgrid's own code has changed since this copy started: it runs the old code until restarted. */
+function codeChanged() {
+  try {
+    return fs.readdirSync(SRC).some((f) => f.endsWith('.js') && fs.statSync(SRC + f).mtimeMs > STARTED);
+  } catch {
+    return false;
+  }
+}
 import { Pane } from './pane.js';
 import { capacity, computeLayout, neighbor, VIEWS } from './layout.js';
 import { InputParser, takeKey } from './input.js';
@@ -36,6 +49,12 @@ const C = {
 };
 const STATUS_FG = { working: 75, waiting: 220, done: 78, failed: 203, idle: 245 };
 const STATUS_MARK = { waiting: '▲', done: '✓', failed: '✗', idle: '·' };
+// Each session's own outline colour (256-colour codes), given out in turn. None of them is
+// the yellow, green or red the outline turns for "needs you", "done" or "failed".
+const SESSION_COLORS = [75, 141, 44, 212, 111, 177, 109, 180, 147, 73, 189, 117];
+const STATE_EDGE = { waiting: 220, done: 71, failed: 203 };
+// Thin rounded lines, and heavy ones for the selected tile.
+const LINES = { thin: ['╭', '╮', '╰', '╯', '─', '│'], heavy: ['┏', '┓', '┗', '┛', '━', '┃'] };
 
 const style = (sgr, text) => `\x1b[0;${sgr}m${text}`;
 
@@ -108,6 +127,16 @@ export class App {
     this.warnedTwice = new Set(); // sessions already reported as open in two windows
     this.pointer = null; // { x, y, at }: where the mouse was last seen
     this.mainId = null; // the agent in the main spot of main + side
+    this.outdated = false; // its code changed since it started
+    this.colors = new Map(); // session id -> its own outline colour
+    this.claudeBin = o.claudeBin || 'claude';
+    this.outdatedTimer = setInterval(() => {
+      if (!this.outdated && codeChanged()) {
+        this.outdated = true;
+        this.schedule();
+      }
+    }, 10000);
+    this.outdatedTimer.unref?.();
     this.pasteBuf = null; // text of a paste still arriving
     this.quitArmed = 0; // when q was pressed with agents started here still running
     this.flashText = '';
@@ -187,6 +216,7 @@ export class App {
     clearTimeout(this.drawTimer);
     clearTimeout(this.flushTimer);
     clearTimeout(this.refitTimer);
+    clearInterval(this.outdatedTimer);
     if (this.live) {
       clearInterval(this.live.timer);
       this.live.pane.dispose();
@@ -636,14 +666,7 @@ export class App {
           // Go to it: shown if it was hidden, focused, list closed.
           const s = list[p.cursor];
           this.picker = null;
-          if (s) {
-            if (this.hidden.has(s.id)) this.setShown([s.id], true);
-            if (!this.sessions.has(s.id)) {
-              const at = this.all.findIndex((x) => x.id === s.id);
-              if (at >= 0 && this.pages > 1) this.setPage(Math.floor(at / this.shareFor(this.perWindow, 0)));
-            }
-            this.setFocus(s.id);
-          }
+          if (s) this.goTo(s.id);
         } else if (key === 'esc' || key === 'q') this.picker = null;
       }
     }
@@ -1111,6 +1134,7 @@ export class App {
     }
     const s = this.sessions.get(this.focusId);
     if (s?.watch) return this.typeInBox(s, data);
+    if (data === '\r' && this.isAgentView(s) && this.agentViewEnter(pane)) return;
     if (pane.scrollOffset) {
       pane.scrollOffset = 0;
       pane.version++;
@@ -1190,6 +1214,8 @@ export class App {
         return void this.openLive(this.sessions.get(this.focusId));
       case 'c':
         return this.openPrompt();
+      case 'v':
+        return this.openAgentView();
       case 'x':
         return this.closeAgent(this.focusId);
       case 'b':
@@ -1438,6 +1464,7 @@ export class App {
     else if (this.error) hint = { text: ` ${this.error} `, sgr: C.alert };
     else if (this.flashText) hint = { text: ` ${this.flashText} `, sgr: C.focus };
     else if (this.provider.warning) hint = { text: ` ${this.provider.warning} `, sgr: C.alert };
+    else if (this.outdated) hint = { text: ` agentgrid was updated: ${this.leader.label} q, then run it again `, sgr: C.alert };
     else hint = { text: ` ${this.leader.label} ? help `, sgr: C.barText, action: () => { this.helpOpen = true; this.schedule(); } };
     right.push(hint);
 
@@ -1484,12 +1511,80 @@ export class App {
     return `${out}\x1b[0m`;
   }
 
+  /** Select a session's tile, showing it first if it was hidden or on another page. */
+  goTo(id) {
+    if (this.hidden.has(id)) this.setShown([id], true);
+    if (!this.sessions.has(id)) {
+      const at = this.all.findIndex((x) => x.id === id);
+      if (at >= 0 && this.pages > 1) this.setPage(Math.floor(at / this.shareFor(this.perWindow, 0)));
+    }
+    this.setFocus(id);
+  }
+
+  /** A tile running Claude Code's own agent view (`claude agents`). */
+  isAgentView(s) {
+    return Boolean(s?.launched && /(^|\/)claude[^\s/]*\s+agents\s*$/.test(String(s.cmd).trim()));
+  }
+
+  /** Show Claude Code's agent view in a tile: the list to pick sessions from. */
+  openAgentView() {
+    const there = [...this.sessions.values()].find((s) => this.isAgentView(s));
+    if (there) return this.setFocus(there.id);
+    this.launchAgent(`${this.claudeBin} agents`);
+    this.flash('Agent view: Enter on a session goes to its tile, a new task starts a new one', 6000);
+  }
+
+  /**
+   * Enter in the agent view, on a session that has a tile here: go to that tile, instead
+   * of opening the session inside the list. True when it did.
+   */
+  agentViewEnter(pane) {
+    const b = pane.term.buffer.active;
+    const rows = [];
+    for (let y = 0; y < pane.term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
+    const rule = rows.findIndex((l) => /^\s*─{10,}/.test(l)); // the list ends at the input box
+    const list = rule >= 0 ? rows.slice(0, rule) : rows;
+    // Something typed in the box (a reply or a new task): Enter sends it, as Claude means.
+    const input = rule >= 0 ? rows.slice(rule + 1).find((l) => /^\s*❯/.test(l)) : null;
+    if (input && !/describe a task for a new session/.test(input) && input.replace(/^\s*❯/, '').trim()) return false;
+    const row = list.find((l) => /^\s*❯\s+\S\s+\S/.test(l));
+    if (!row) return false; // the cursor is in the input box: a new task, Claude's to start
+    const shown = row.replace(/^\s*❯\s+\S\s+/, '').split(/\s{2,}/)[0].replace(/…$/, '').trim();
+    if (!shown) return false;
+    const match = this.everyone
+      .filter((s) => !s.launched && clean(s.name) && (clean(s.name) === shown || clean(s.name).startsWith(shown)))
+      .sort((a, b) => clean(a.name).length - clean(b.name).length)[0];
+    if (!match) {
+      this.flash(`${truncate(shown, 28)} has no tile (it is not running): opening it in the list`, 5000);
+      return false;
+    }
+    this.goTo(match.id);
+    this.flash(`${truncate(clean(match.name), 28)}: the agent view stays in its tile`, 4000);
+    return true;
+  }
+
+  /** A session's own colour: the first one not already taken by a session on screen. */
+  colorOf(id) {
+    let c = this.colors.get(id);
+    if (c !== undefined) return c;
+    const taken = new Set([...this.colors].filter(([k]) => this.sessions.has(k)).map(([, v]) => v));
+    c = SESSION_COLORS.find((x) => !taken.has(x)) ?? SESSION_COLORS[this.colors.size % SESSION_COLORS.length];
+    this.colors.set(id, c);
+    return c;
+  }
+
+  /** The outline colour: the state when it needs saying, otherwise the session's own. */
+  edgeColor(id) {
+    const key = statusOf(this.sessions.get(id)).key;
+    return STATE_EDGE[key] ?? this.colorOf(id);
+  }
+
   paneTitle(index, id, width) {
     const s = this.sessions.get(id);
     const pane = this.panes.get(id);
     const st = statusOf(s);
     const focused = id === this.focusId;
-    const base = st.key === 'waiting' ? C.alert : focused ? C.focus : C.plain;
+    const base = st.key === 'waiting' ? C.alert : focused ? `1;38;5;16;48;5;${this.edgeColor(id)}` : C.plain;
     const link = `4;${base}`; // underlined: it can be clicked
 
     let badge = pane.exited ? ' closed ' : ` ${this.mark(st)} ${st.label} `;
@@ -1613,6 +1708,7 @@ export class App {
       ['', `${L} o  opens a background agent live, or jumps to a session's own window`],
       ['', `${L} z  back to the grid (the agent keeps running)`],
       ['Agent list', `${L} a  every agent: Enter goes to one, space shows or hides it`],
+      ['Agent view', `${L} v  Claude's agent view in a tile: Enter on a session goes to its tile`],
       ['Start an agent', `${L} c  then any command: codex, gemini, aider, a shell`],
       ['Remove a tile', `${L} x  hides the focused agent (${L} a brings it back); one you started is closed`],
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
@@ -1712,11 +1808,14 @@ export class App {
         const top = r.y + TOP;
         const box = this.inner(id, r);
         const focused = id === this.focusId;
-        const edge = statusOf(s).key === 'waiting' ? C.edgeAlert : focused ? C.edgeFocus : C.edge;
+        // Its own colour, or yellow / green / red for needs you / done / failed. The
+        // selected tile is drawn in heavy lines.
+        const edge = `${focused ? '1;' : ''}38;5;${this.edgeColor(id)}`;
+        const [tl, tr, bl, br, hz, vt] = focused ? LINES.heavy : LINES.thin;
         // The outline: the title sits in its top edge, the way a framed window's does.
         const title = this.paneTitle(i, id, Math.max(0, r.w - 4));
         this.titleRegions.set(id, (this.titleRegions.get(id) || []).map((g) => ({ ...g, x0: g.x0 + 2, x1: g.x1 + 2 })));
-        put(top, r.x, style(edge, '╭─') + title + style(edge, '─╮') + '\x1b[0m');
+        put(top, r.x, style(edge, tl + hz) + title + style(edge, hz + tr) + '\x1b[0m');
         const body = pane.exited
           ? this.centred(
               s?.launched
@@ -1727,7 +1826,7 @@ export class App {
               C.message,
             )
           : this.paneRows(id, pane);
-        const side = style(edge, '│');
+        const side = style(edge, vt);
         const left = `${side}\x1b[0m `;
         const right = `\x1b[0m ${side}`;
         for (let y = 0; y < box.h; y++) {
@@ -1740,7 +1839,7 @@ export class App {
           if (field.cursor >= 0) cursor = { x: box.x + field.cursor, y: bottom };
           bottom++;
         }
-        put(bottom, r.x, style(edge, `╰${'─'.repeat(Math.max(0, r.w - 2))}╯`) + '\x1b[0m');
+        put(bottom, r.x, style(edge, `${bl}${hz.repeat(Math.max(0, r.w - 2))}${br}`) + '\x1b[0m');
         if (focused && !s?.watch && !pane.exited && !pane.cursorHidden && pane.scrollOffset === 0) {
           const buf = pane.term.buffer.active;
           if (buf.cursorY < box.h) cursor = { x: box.x + Math.min(buf.cursorX, box.w - 1), y: top + 1 + buf.cursorY };

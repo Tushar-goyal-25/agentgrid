@@ -70,7 +70,13 @@ The command key then `a` lists every agent found. Tick the ones to show; agentgr
 remembers the choice next time. `--no-bg`, `--no-claude` and `--no-codex` leave out a
 whole kind.
 
-### Starting agents here
+### Colours
+
+Each session's outline has its own colour while it works. It turns yellow when the
+agent needs you, green when it is done and red when it failed. The selected tile is
+drawn in heavy lines.
+
+## Starting agents here
 
 Press the command key then `c` and type any command: `codex`, `codex resume --last`,
 `gemini`, `aider`, even a plain shell. It starts in a new tile right away. Or start them
@@ -109,6 +115,7 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `g` / `m` / space | Grid view / main + side view / cycle views |
 | `m` in main + side | The selected agent takes the main spot (selecting or typing in a side tile never moves it) |
 | `a` | Agent list: Enter goes to one, space shows or hides it |
+| `v` | Claude Code's agent view in a tile: Enter on a session goes to its tile, the list stays put; a new task starts a new agent, which gets a tile |
 | `o` | Open a background agent live, or jump to a session's window |
 | `c` | Start any agent in a new tile |
 | `x` | Hide the focused agent's tile (an agent you started here is closed) |
