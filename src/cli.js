@@ -56,7 +56,7 @@ Options
 Inside the grid
   The command key then a chooses which agents show; then c starts any agent (gemini,
   aider, a shell) in a new tile.
-  Shift+arrows or a click switches agent. "full" on a tile makes it fill the window.
+  Arrows, Tab, Shift+arrows or a click switch agent. "full" on a tile makes it fill the window.
   The command key (ctrl-\\ unless changed) followed by ? lists every key; followed
   by s it shows the focused agent's sub-agents (b comes back); followed by q it quits. Quitting
   only closes the view: Claude Code background agents keep running.

@@ -389,6 +389,9 @@ export class App {
 
   /** Keys typed into a tile that follows a transcript go to its message box. */
   typeInBox(s, data) {
+    // A transcript tile has no program to take arrow keys: they move between tiles.
+    const [first, more] = takeKey(data);
+    if (!more && this.navKey(first)) return;
     if (!this.canMessage(s)) {
       if (data.includes('\r')) return void this.jumpTo(s);
       if (Date.now() - this.readOnlyHintAt > 4000) {
@@ -865,6 +868,16 @@ export class App {
     }
     const to = neighbor(this.layout, this.focusIndex(), dir);
     if (to >= 0) this.setFocus(this.order[to]);
+    else this.cycle(dir === 'left' || dir === 'up' ? -1 : 1); // at an edge: on to the next tile
+  }
+
+  /** Arrows and Tab on a tile with no program to take them. True when handled. */
+  navKey(key) {
+    if (key === 'left' || key === 'right' || key === 'up' || key === 'down') this.focusDir(key);
+    else if (key === 'tab') this.cycle(1);
+    else if (key === 'shift-tab') this.cycle(-1);
+    else return false;
+    return true;
   }
 
   togglePip() {

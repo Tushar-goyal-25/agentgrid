@@ -9,7 +9,7 @@ window shows what every agent is doing. Claude Code background agents (`claude -
 get a tile you can type into, and any other agent can be started right in the grid.
 Pick which agents show with the command key then `a`.
 
-Switch between tiles with Shift+arrows or a click, and open the sub-agents an agent has
+Switch between tiles with the arrow keys, Tab, Shift+arrows or a click, and open the sub-agents an agent has
 started. Quitting agentgrid closes the view: your agents keep running.
 
 ## Install
@@ -119,7 +119,7 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `?` | All keys |
 | `q` | Quit (your agents keep running) |
 
-Shift+arrows switch agent without the command key. Drag across text to copy it. Every
+Arrows and Tab switch agent on a watched tile (one you started gets the arrows itself, so use Shift+arrows there); at an edge they go on to the next tile. Drag across text to copy it. Every
 other key goes to the focused agent unchanged.
 
 Run `agentgrid --help` for every option.
