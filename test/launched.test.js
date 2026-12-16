@@ -61,3 +61,13 @@ test('only a single plain command is exec\'d; anything more runs as typed', () =
   assert.equal(shellLine('gemini | tee log'), 'gemini | tee log');
   assert.equal(shellLine('cd api'), 'cd api');
 });
+
+test('dropTwins: a Claude started in a tile is not shown a second time', async () => {
+  const { dropTwins } = await import('../src/launched.js');
+  const list = [
+    { id: 'run-1', launched: true, program: 'claude', startedAt: '1' },
+    { id: 'abc', pid: '4242', kind: 'interactive' }, // the same claude, found by the scan
+    { id: 'def', pid: '777', kind: 'interactive' }, // someone else's
+  ];
+  assert.deepEqual(dropTwins(list, (id) => (id === 'run-1' ? 4242 : undefined)).map((s) => s.id), ['run-1', 'def']);
+});

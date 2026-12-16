@@ -13,7 +13,7 @@ import pty from 'node-pty';
 import { claudeProvider, statusOf } from '../src/sessions.js';
 import { codexProvider } from '../src/codex.js';
 import { mergeProviders } from '../src/providers.js';
-import { withLaunched } from '../src/launched.js';
+import { dropTwins, withLaunched } from '../src/launched.js';
 import { attachedElsewhere, focusProcess } from '../src/focus.js';
 import { history, resumeCommand } from '../src/history.js';
 import { changes, loadSettings, message, saveSettings, subscribeUrl, toPhone } from '../src/notify.js';
@@ -79,6 +79,8 @@ async function poll() {
   } catch (err) {
     out({ t: 'flash', text: String(err.message || err) });
   }
+  // A claude or codex started in a tile is also found by the scan: show it once.
+  list = dropTwins(list, (id) => terms.get(id)?.proc?.pid);
   const hidden = loadHidden();
   const next = new Map(list.map((s) => [s.id, s]));
   for (const [id, term] of terms) {

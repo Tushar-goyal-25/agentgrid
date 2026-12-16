@@ -19,6 +19,7 @@ import { capacity, computeLayout, neighbor, VIEWS } from './layout.js';
 import { InputParser, takeKey } from './input.js';
 import { renderBufferRow } from './render.js';
 import { statusOf } from './sessions.js';
+import { dropTwins } from './launched.js';
 import { copyToClipboard } from './clipboard.js';
 import { canOpenWindows, openWindow } from './windows.js';
 import { attachedElsewhere, focusProcess } from './focus.js';
@@ -277,25 +278,7 @@ export class App {
   /** Take a fresh list of agents: open tiles for new ones, close tiles for gone ones. */
   apply(everyone, { quiet = false } = {}) {
     const firstLoad = !this.loaded;
-    // An agent started here (claude or codex in a tile) is also reported by Claude Code
-    // or Codex: keep its own tile and drop the second, watched copy.
-    const started = everyone.filter((s) => s.launched);
-    const pids = new Set(started.map((s) => this.panes.get(s.id)?.proc?.pid).filter(Boolean).map(String));
-    // A Codex started here is matched to the one session that began in its folder within
-    // seconds of it; any other Codex session there is somebody else's and keeps its tile.
-    const twins = new Set();
-    for (const l of started.filter((x) => x.program === 'codex')) {
-      const launchedAt = Math.floor(Number(l.startedAt) / 1000);
-      const match = everyone.find(
-        (s) =>
-          String(s.id).startsWith('codex-') &&
-          !twins.has(s.id) &&
-          s.cwd === l.cwd &&
-          Math.abs((Number(s.startedAt) || 0) - launchedAt) < 15000,
-      );
-      if (match) twins.add(match.id);
-    }
-    everyone = everyone.filter((s) => s.launched || !(twins.has(s.id) || (s.pid && pids.has(String(s.pid)))));
+    everyone = dropTwins(everyone, (id) => this.panes.get(id)?.proc?.pid);
     this.everyone = everyone;
     for (const s of everyone) {
       if (s.copies > 1 && !this.warnedTwice.has(s.id)) {

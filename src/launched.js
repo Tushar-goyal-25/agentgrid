@@ -21,6 +21,32 @@ export function shellLine(cmd) {
   return simple && !builtin ? `exec ${cmd}` : cmd;
 }
 
+/**
+ * An agent started here (claude or codex in a tile) is also reported by Claude Code or
+ * Codex: keep its own tile and drop the second copy. A Claude is matched by process id;
+ * a Codex to the one session that began in its folder within seconds of it (any other
+ * Codex session there is somebody else's and stays).
+ * @param {object[]} everyone
+ * @param {(id: string) => number|string|undefined} pidOf the process id of a started tile
+ */
+export function dropTwins(everyone, pidOf) {
+  const started = everyone.filter((s) => s.launched);
+  const pids = new Set(started.map((s) => pidOf(s.id)).filter(Boolean).map(String));
+  const twins = new Set();
+  for (const l of started.filter((x) => x.program === 'codex')) {
+    const launchedAt = Math.floor(Number(l.startedAt) / 1000);
+    const match = everyone.find(
+      (s) =>
+        String(s.id).startsWith('codex-') &&
+        !twins.has(s.id) &&
+        s.cwd === l.cwd &&
+        Math.abs((Number(s.startedAt) || 0) - launchedAt) < 15000,
+    );
+    if (match) twins.add(match.id);
+  }
+  return everyone.filter((s) => s.launched || !(twins.has(s.id) || (s.pid && pids.has(String(s.pid)))));
+}
+
 /** A short tile name for a command line: `codex resume --last` -> `codex resume`. */
 export function nameFor(cmd) {
   const words = String(cmd).trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
