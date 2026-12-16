@@ -283,11 +283,11 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   g.send(`${LEADER}x`);
   await g.until((l) => !/codex 2/.test(l[0]), 'leader x closes the focused agent started here');
 
-  // A file dropped on the grid goes to the tile under the pointer, not the focused one.
+  // A file dropped on the grid goes to the tile under the pointer (last clicked), not the focused one.
   const drop = path.join(dir, 'drop me.png');
   fs.writeFileSync(drop, 'png');
   g.send(`${LEADER}3`); // codex tile focused
-  g.send('\x1b[<35;120;8M'); // pointer moved over tile 2, top right, no button held
+  g.send('\x1b[<35;120;8M'); // pointer reported over tile 2 (as a drag over it would be)
   g.send(`\x1b[200~${drop.replace(/ /g, '\\ ')}\x1b[201~`);
   lines = await g.until((l) => /added to add-export-to-csv/.test(l[0]), 'the drop goes to the tile under the pointer');
   g.send('\x15');

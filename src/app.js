@@ -135,9 +135,10 @@ export class App {
     this.stdin.setRawMode(true);
     this.stdin.resume();
     let setup = '\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?2004h';
-    // 1003 reports the pointer moving with no button held: which tile it is over is
-    // where a dropped file should go.
-    if (this.mouse) setup += '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h';
+    // Clicks and drags only. Reporting every move (1003) is off, and switched off first in
+    // case an older version left it on: with it, Terminal.app's mouse stopped working.
+    // A dropped file goes to the tile last clicked or selected.
+    if (this.mouse) setup += '\x1b[?1003l\x1b[?1000h\x1b[?1002h\x1b[?1006h';
     setup += `\x1b]2;agentgrid${this.page ? ` · window ${this.page + 1}` : ''}\x07`;
     this.stdout.write(setup);
 
@@ -201,6 +202,7 @@ export class App {
       // Nothing useful to do about a temp folder that will not delete.
     }
     let restore = '\x1b[?2004l';
+    // 1003 is switched off too, for a terminal left with it on by an older version.
     if (this.mouse) restore += '\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l';
     restore += '\x1b[0m\x1b[?25h\x1b[?1049l';
     this.stdout.write(restore);
