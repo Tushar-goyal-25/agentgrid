@@ -107,10 +107,10 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `w` | Next agent waiting for you |
 | `z` | One agent fills the window, again to go back |
 | `g` / `m` / space | Grid view / main + side view / cycle views |
-| `a` | Choose which agents show |
+| `a` | Agent list: Enter goes to one, space shows or hides it |
 | `o` | Open a background agent live, or jump to a session's window |
 | `c` | Start any agent in a new tile |
-| `x` | Close an agent you started here |
+| `x` | Hide the focused agent's tile (an agent you started here is closed) |
 | `e` | Blank tile on or off |
 | `s` / `S` | Focused agent's sub-agents, in this window / in another one |
 | `b` | Back from sub-agents |

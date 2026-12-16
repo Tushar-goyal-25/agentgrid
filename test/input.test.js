@@ -69,3 +69,22 @@ test('with Shift+arrows turned off they go to the agent like any other key', () 
   const p = new InputParser({ leader: LEADER, shiftArrows: false });
   assert.deepEqual(p.feed('\x1b[1;2D'), [{ type: 'data', data: '\x1b[1;2D' }]);
 });
+
+test('a dropped file is told apart from ordinary pasted text', async () => {
+  const { droppedPaths } = await import('../src/util.js');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid drop '));
+  const img = path.join(dir, 'Screenshot 1.png');
+  fs.writeFileSync(img, 'x');
+  const escaped = img.replace(/ /g, '\\ ');
+  assert.deepEqual(droppedPaths(escaped), [img], 'Terminal escapes spaces with backslashes');
+  assert.deepEqual(droppedPaths(`'${img}' `), [img], 'some terminals quote it instead');
+  assert.deepEqual(droppedPaths(`${escaped} ${escaped}`), [img, img], 'several files at once');
+  assert.equal(droppedPaths('please fix the bug'), null);
+  assert.equal(droppedPaths('/'), null, 'a slash typed for a command');
+  assert.equal(droppedPaths('/tmp'), null, 'too shallow to be a dropped file');
+  assert.equal(droppedPaths('/no/such/file.png'), null, 'only files that exist');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

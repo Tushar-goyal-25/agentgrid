@@ -283,6 +283,23 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   g.send(`${LEADER}x`);
   await g.until((l) => !/codex 2/.test(l[0]), 'leader x closes the focused agent started here');
 
+  // A file dropped on the grid goes to the tile under the pointer, not the focused one.
+  const drop = path.join(dir, 'drop me.png');
+  fs.writeFileSync(drop, 'png');
+  g.send(`${LEADER}3`); // codex tile focused
+  g.send('\x1b[<35;120;8M'); // pointer moved over tile 2, top right, no button held
+  g.send(`\x1b[200~${drop.replace(/ /g, '\\ ')}\x1b[201~`);
+  lines = await g.until((l) => /added to add-export-to-csv/.test(l[0]), 'the drop goes to the tile under the pointer');
+  g.send('\x15');
+
+  // x on an agent found on its own hides its tile; Enter in the list brings it back.
+  g.send(`${LEADER}1${LEADER}x`);
+  await g.until((l) => /Hid fix-login-redirect/.test(l[0]) && !/1 fix-login/.test(l[0]), 'x hides a found agent');
+  g.send(`${LEADER}a`);
+  await g.until((l) => l.some((x) => x.includes('Show which agents?')), 'the list');
+  g.send('\r'); // first row: fix-login-redirect
+  await g.until((l) => /fix-login-redirect/.test(l[0]), 'Enter in the list shows and goes to it');
+
   g.send(`${LEADER}q`);
   await g.until((l) => /will stop/.test(l[0]), 'quitting warns that started agents will stop');
   assert.equal(g.exit, null, 'the first q does not quit');
@@ -345,7 +362,7 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   g.show('picker');
   g.send('\x1b[B ');
   await g.until((l) => l.some((x) => x.includes('1 of 2 shown')), 'one hidden');
-  g.send('\r');
+  g.send('\x1b'); // Esc closes the list (Enter would go to the highlighted agent)
   lines = await g.until((l) => !/add rate limits/.test(l[0]) && !l.some((x) => x.includes('Show which')), 'the Codex tile is gone');
   assert.match(lines[0], /checkout-redesign/);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'agentgrid', 'hidden.json'), 'utf8'));

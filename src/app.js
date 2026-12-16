@@ -9,7 +9,7 @@ import { statusOf } from './sessions.js';
 import { copyToClipboard } from './clipboard.js';
 import { canOpenWindows, openWindow } from './windows.js';
 import { attachedElsewhere, focusProcess } from './focus.js';
-import { clean, fit, strWidth, truncate } from './util.js';
+import { clean, droppedPaths, fit, strWidth, truncate } from './util.js';
 
 const TOP = 1; // rows taken by the top bar
 const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -106,6 +106,8 @@ export class App {
     this.drafts = new Map(); // id -> the message being typed in that tile's box
     this.live = null; // { id, name, pane } while a background agent is open live, full window
     this.warnedTwice = new Set(); // sessions already reported as open in two windows
+    this.pointer = null; // { x, y, at }: where the mouse was last seen
+    this.pasteBuf = null; // text of a paste still arriving
     this.quitArmed = 0; // when q was pressed with agents started here still running
     this.flashText = '';
     this.flashUntil = 0;
@@ -132,7 +134,9 @@ export class App {
     this.stdin.setRawMode(true);
     this.stdin.resume();
     let setup = '\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?2004h';
-    if (this.mouse) setup += '\x1b[?1000h\x1b[?1002h\x1b[?1006h';
+    // 1003 reports the pointer moving with no button held: which tile it is over is
+    // where a dropped file should go.
+    if (this.mouse) setup += '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h';
     setup += `\x1b]2;agentgrid${this.page ? ` · window ${this.page + 1}` : ''}\x07`;
     this.stdout.write(setup);
 
@@ -196,7 +200,7 @@ export class App {
       // Nothing useful to do about a temp folder that will not delete.
     }
     let restore = '\x1b[?2004l';
-    if (this.mouse) restore += '\x1b[?1006l\x1b[?1002l\x1b[?1000l';
+    if (this.mouse) restore += '\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l';
     restore += '\x1b[0m\x1b[?25h\x1b[?1049l';
     this.stdout.write(restore);
     try {
@@ -484,7 +488,9 @@ export class App {
         if ((now - started > 1500 && now - quietSince > 700) || now - started > 8000) {
           clearInterval(this.live.timer);
           this.live.timer = null;
-          pane.write(text);
+          // As a paste, so a dropped image's path arrives as an image, as it would if
+          // it had been dropped into the session itself.
+          pane.write(pane.term.modes.bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text);
           setTimeout(() => !pane.exited && pane.write('\r'), 250);
         }
       }, 150);
@@ -558,7 +564,19 @@ export class App {
           if (s) this.setShown([s.id], this.hidden.has(s.id));
         } else if (key === 'a') this.setShown(list.map((s) => s.id), true);
         else if (key === 'n') this.setShown(list.map((s) => s.id), false);
-        else if (key === 'enter' || key === 'esc' || key === 'q') this.picker = null;
+        else if (key === 'enter') {
+          // Go to it: shown if it was hidden, focused, list closed.
+          const s = list[p.cursor];
+          this.picker = null;
+          if (s) {
+            if (this.hidden.has(s.id)) this.setShown([s.id], true);
+            if (!this.sessions.has(s.id)) {
+              const at = this.all.findIndex((x) => x.id === s.id);
+              if (at >= 0 && this.pages > 1) this.setPage(Math.floor(at / this.shareFor(this.perWindow, 0)));
+            }
+            this.setFocus(s.id);
+          }
+        } else if (key === 'esc' || key === 'q') this.picker = null;
       }
     }
     this.schedule();
@@ -595,7 +613,7 @@ export class App {
       put(y + 3 + i, x, row(first + i === p.cursor ? C.focus : C.box, text));
     }
     put(y + 3 + room, x, row(C.box, ''));
-    put(y + 4 + room, x, row(C.message, '  ↑↓ move · space show/hide · a all · n none · Enter done'));
+    put(y + 4 + room, x, row(C.message, '  ↑↓ move · Enter go to it · space show/hide · a all · n none · Esc close'));
     put(y + 5 + room, x, style(C.box, `╰${'─'.repeat(inner)}╯`) + '\x1b[0m');
   }
 
@@ -648,8 +666,11 @@ export class App {
   /** Stop an agent started here and take its tile away. */
   closeAgent(id) {
     const s = this.sessions.get(id);
-    if (!s?.launched) {
-      this.flash(s ? 'Only agents started here can be closed: the others keep running on their own' : 'No agent here');
+    if (!s) return this.flash('No agent here');
+    if (!s.launched) {
+      // Found on its own: take its tile away (remembered), the agent itself carries on.
+      this.setShown([id], false);
+      this.flash(`Hid ${truncate(clean(s.name), 28)}: ${this.leader.label} a shows it again`);
       return;
     }
     this.provider.close(id);
@@ -906,6 +927,14 @@ export class App {
         if (ev.type !== 'mouse') this.pickerKey(ev);
         continue;
       }
+      if (ev.type === 'mouse') {
+        this.pointer = { x: ev.x, y: ev.y, at: Date.now() };
+        if (ev.motion && ev.button === 3) continue; // just moving over the grid
+      }
+      if (this.pasteBuf !== null && ev.type === 'data') {
+        this.pasteBuf += ev.data;
+        continue;
+      }
       if (this.live && (ev.type === 'mouse' || ev.type === 'shift-arrow')) continue;
       if (this.promptText !== null) {
         if (ev.type !== 'mouse') this.promptKey(ev);
@@ -934,15 +963,52 @@ export class App {
         this.schedule();
       } else if (ev.type === 'shift-arrow') {
         this.focusDir(ev.dir);
-      } else if (ev.type === 'paste-start' || ev.type === 'paste-end') {
-        // Inside a paste, Enter is part of the text, not "send".
-        this.pasting = ev.type === 'paste-start';
-        const pane = this.live ? this.live.pane : this.focused();
-        if (pane && !pane.exited && pane.term.modes.bracketedPasteMode) pane.write(ev.raw);
+      } else if (ev.type === 'paste-start') {
+        this.pasteBuf = ''; // held until the paste ends, to see what it is and where it goes
+      } else if (ev.type === 'paste-end') {
+        const text = this.pasteBuf ?? '';
+        this.pasteBuf = null;
+        this.paste(text);
       } else if (ev.type === 'data') {
-        this.send(ev.data);
+        // A terminal that types a dropped file's path without paste markers.
+        if (!this.live && ev.data.length > 3 && droppedPaths(ev.data)) this.paste(ev.data);
+        else this.send(ev.data);
       }
     }
+  }
+
+  /** The tile under the mouse pointer, when it was seen there lately. */
+  pointerTile() {
+    if (!this.pointer || Date.now() - this.pointer.at > 60000) return null;
+    return this.hit(this.pointer.x, this.pointer.y)?.id ?? null;
+  }
+
+  /**
+   * Pasted text. A dropped file arrives the same way, as its path, and a terminal does
+   * not say where it was dropped: it goes to the tile under the pointer, which becomes
+   * the focused one, and the top bar says which agent got it.
+   */
+  paste(text) {
+    const files = this.live ? null : droppedPaths(text);
+    if (files) {
+      const under = this.pointerTile();
+      if (under && under !== this.focusId) this.setFocus(under);
+      const s = this.sessions.get(this.focusId);
+      if (s) {
+        const what = files.length > 1 ? `${files.length} files` : 'File';
+        this.flash(`${what} added to ${truncate(clean(s.name), 28)}${under ? '' : ' (the selected tile)'}`, 5000);
+      }
+    }
+    const pane = this.live ? this.live.pane : this.focused();
+    if (!pane || pane.exited) return;
+    const s = this.sessions.get(this.focusId);
+    if (!this.live && s?.watch) {
+      this.pasting = true; // line breaks inside a paste join it, they do not send it
+      this.typeInBox(s, text);
+      this.pasting = false;
+      return;
+    }
+    this.send(pane.term.modes.bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text);
   }
 
   /** Hand typed input to the focused agent, unchanged. */
@@ -1458,9 +1524,9 @@ export class App {
       ['Talk to an agent', 'type in its tile\'s box, then Enter (Codex: queued · Claude background: opens it live)'],
       ['', `${L} o  opens a background agent live, or jumps to a session's own window`],
       ['', `${L} z  back to the grid (the agent keeps running)`],
-      ['Choose agents', `${L} a  tick which agents show (remembered next time)`],
+      ['Agent list', `${L} a  every agent: Enter goes to one, space shows or hides it`],
       ['Start an agent', `${L} c  then any command: codex, gemini, aider, a shell`],
-      ['', `${L} x  closes one you started (they stop when agentgrid quits)`],
+      ['Remove a tile', `${L} x  hides the focused agent (${L} a brings it back); one you started is closed`],
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
       ['Full window', `${L} z, or click "full" on a tile ("tiles" brings the rest back)`],
       ['Views', `${L} g  grid      ${L} m  main + side      ${L} space  cycle`],

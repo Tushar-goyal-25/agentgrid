@@ -1,4 +1,5 @@
 // Small text helpers shared by the chrome (top bar, pane titles, overlays).
+import { existsSync as fsExists } from 'node:fs';
 
 /** Display width of one code point: 0, 1 or 2 terminal columns. */
 export function charWidth(cp) {
@@ -74,4 +75,26 @@ export function parseLeader(spec) {
   // Tab, Enter and Esc are also control bytes; taking one of those would break typing.
   if (code === 0 || code === 9 || code === 10 || code === 13 || code === 27) return null;
   return { char: String.fromCharCode(code), label: `⌃${m[1].toUpperCase()}` };
+}
+
+/**
+ * The files in a piece of pasted text, when that is all it is: what a terminal types
+ * when a file is dropped on it ("/path/My\ File.png", sometimes quoted). Null for
+ * anything else, so ordinary pasted text is never mistaken for a drop.
+ */
+export function droppedPaths(text) {
+  const s = String(text).trim();
+  if (!s || s.length > 4096 || !/^['"]?(\/|~\/)/.test(s)) return null;
+  const parts = [];
+  for (const m of s.matchAll(/'([^']+)'|"([^"]+)"|((?:\\.|[^\s\\])+)/g)) {
+    parts.push(m[1] ?? m[2] ?? m[3].replace(/\\(.)/g, '$1'));
+  }
+  const home = process.env.HOME || '';
+  const files = parts.map((p) => (p.startsWith('~/') ? home + p.slice(1) : p));
+  try {
+    // At least two levels deep: a lone "/" typed for a slash command is not a drop.
+    return files.length && files.every((f) => /^\/[^/]+\/./.test(f) && fsExists(f)) ? files : null;
+  } catch {
+    return null;
+  }
 }
