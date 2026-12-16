@@ -1,0 +1,118 @@
+// The agentgrid app: one window, every agent a real terminal in it.
+// The window draws; desktop/host.mjs, run under plain Node, runs the sessions.
+
+import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron';
+import { spawn, execFileSync } from 'node:child_process';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Started from the Dock or Finder, an app gets a bare PATH: add where node, claude and
+// codex are usually installed.
+const extra = ['/opt/homebrew/bin', '/usr/local/bin', path.join(process.env.HOME || '', '.local/bin')];
+process.env.PATH = [...new Set([...(process.env.PATH || '').split(':'), ...extra])].filter(Boolean).join(':');
+
+function nodeBinary() {
+  if (process.env.AGENTGRID_NODE) return process.env.AGENTGRID_NODE;
+  try {
+    return execFileSync('/bin/sh', ['-c', 'command -v node'], { encoding: 'utf8' }).trim() || 'node';
+  } catch {
+    return 'node';
+  }
+}
+
+let win = null;
+let host = null;
+
+function startHost() {
+  host = spawn(nodeBinary(), [path.join(HERE, 'host.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
+  readline.createInterface({ input: host.stdout }).on('line', (line) => {
+    try {
+      win?.webContents.send('host', JSON.parse(line));
+    } catch {
+      // Not a message.
+    }
+  });
+  host.on('exit', (code) => {
+    host = null;
+    win?.webContents.send('host', { t: 'flash', text: `The session helper stopped (${code}). Restarting it.` });
+    if (win) setTimeout(startHost, 1000);
+  });
+}
+
+ipcMain.on('host', (_e, msg) => {
+  if (host?.stdin.writable) host.stdin.write(`${JSON.stringify(msg)}\n`);
+});
+
+function menu() {
+  const send = (t, extraMsg = {}) => () => win?.webContents.send('command', { t, ...extraMsg });
+  const tpl = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'Agents',
+      submenu: [
+        { label: 'New Agent…', accelerator: 'CmdOrCtrl+T', click: send('launch') },
+        { label: 'Agent List…', accelerator: 'CmdOrCtrl+L', click: send('list') },
+        { label: 'Hide or Close Tile', accelerator: 'CmdOrCtrl+W', click: send('close') },
+        { type: 'separator' },
+        { label: 'Next Tile', accelerator: 'CmdOrCtrl+]', click: send('cycle', { step: 1 }) },
+        { label: 'Previous Tile', accelerator: 'CmdOrCtrl+[', click: send('cycle', { step: -1 }) },
+        { label: 'Next Waiting for You', accelerator: 'CmdOrCtrl+Shift+W', click: send('waiting') },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Grid', accelerator: 'CmdOrCtrl+G', click: send('view', { view: 'grid' }) },
+        { label: 'Main + Side', accelerator: 'CmdOrCtrl+Shift+M', click: send('view', { view: 'main' }) },
+        { label: 'Selected Agent to Main', accelerator: 'CmdOrCtrl+Shift+Return', click: send('toMain') },
+        { label: 'Full Window', accelerator: 'CmdOrCtrl+Return', click: send('zoom') },
+        { type: 'separator' },
+        { label: 'Blank Tile (for a PiP video)', accelerator: 'CmdOrCtrl+E', click: send('pip') },
+        { type: 'separator' },
+        { label: 'Bigger Text', accelerator: 'CmdOrCtrl+Plus', click: send('font', { step: 1 }) },
+        { label: 'Smaller Text', accelerator: 'CmdOrCtrl+-', click: send('font', { step: -1 }) },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'toggleDevTools' },
+      ],
+    },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'agentgrid on GitHub', click: () => shell.openExternal('https://github.com/Tushar-goyal-25/agentgrid') }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(tpl));
+}
+
+app.whenReady().then(() => {
+  app.setName('agentgrid');
+  menu();
+  win = new BrowserWindow({
+    width: 1600,
+    height: 1000,
+    backgroundColor: '#16161a',
+    title: 'agentgrid',
+    titleBarStyle: 'hiddenInset',
+    webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: false },
+  });
+  win.loadFile(path.join(HERE, 'ui', 'index.html'));
+  // For checking the window without a person: AGENTGRID_SHOT=<file.png> saves what it
+  // shows after a few seconds, then quits.
+  if (process.env.AGENTGRID_SHOT) {
+    setTimeout(async () => {
+      const img = await win.webContents.capturePage();
+      (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT, img.toPNG());
+      app.quit();
+    }, Number(process.env.AGENTGRID_SHOT_MS) || 9000);
+  }
+  win.on('closed', () => {
+    win = null;
+    host?.stdin.end();
+  });
+  startHost();
+});
+
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => host?.stdin.end());

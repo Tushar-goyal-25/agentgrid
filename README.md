@@ -12,6 +12,34 @@ Pick which agents show with the command key then `a`.
 Switch between tiles with the arrow keys, Tab, Shift+arrows or a click, and open the sub-agents an agent has
 started. Quitting agentgrid closes the view: your agents keep running.
 
+
+## The app
+
+`agentgrid-app` opens agentgrid in a window of its own, where every tile is a real
+terminal: type in a tile exactly as in that agent's own terminal window. Keys belong to
+the tile you are in; the app's own keys all use ⌘.
+
+| Keys | Does |
+|---|---|
+| ⌘1 to ⌘9, or a click | That tile |
+| ⌘ arrows, ⌘[ ⌘] | The tile in that direction, previous / next |
+| ⌘G / ⌘⇧M / ⌘↩ | Grid / main + side / full window |
+| ⌘⇧↩ | The selected agent to the main spot |
+| ⌘T | Start an agent (claude, codex, claude --resume, a shell, anything) |
+| ⌘L | Every agent: go to one, show or hide its tile |
+| ⌘W | Hide the tile (an agent started here is closed) |
+| ⌘E | Blank tile for a picture-in-picture video |
+| ⌘+ / ⌘- | Bigger / smaller text |
+
+Drop a file on a tile and its path goes to that agent. Outlines are each session's own
+colour, yellow when it needs you, green when done, red when failed. A session already
+open in another window is shown read-only, with a button to go to that window; Codex
+sessions get a box to queue a message.
+
+From a clone: `npm install`, then `npm run app` (or `npm link` once, then
+`agentgrid-app` from anywhere). If Electron's download was skipped, run
+`node node_modules/electron/install.js`.
+
 ## Install
 
 ```sh
