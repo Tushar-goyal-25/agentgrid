@@ -112,7 +112,14 @@ function place(n, W, H, view, focus, lastIsBlank) {
   let y = 0;
   for (let r = 0; r < sizes.length; r++) {
     const inRow = sizes[r];
-    const widths = split(W - (inRow - 1), inRow);
+    let widths = split(W - (inRow - 1), inRow);
+    const widest = Math.max(...sizes);
+    if (lastIsBlank && r === sizes.length - 1 && inRow > 1 && inRow < widest) {
+      // The blank only needs room for a video: one ordinary tile's width. The agents
+      // beside it share whatever is left of the row.
+      const blankW = split(W - (widest - 1), widest)[0];
+      widths = [...split(W - (inRow - 1) - blankW, inRow - 1), blankW];
+    }
     let x = 0;
     for (let k = 0; k < inRow; k++) {
       rects.push({ x, y, w: widths[k], h: heights[r] });

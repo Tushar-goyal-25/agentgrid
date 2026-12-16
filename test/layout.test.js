@@ -87,6 +87,13 @@ test('a blank tile takes the last slot, still tiles the area, and is never focus
   assert.equal(neighbor(two, 1, 'right'), -1, 'moving right from the last agent stops before the blank');
   // Too short for one more tile: the agents keep the space.
   assert.equal(computeLayout(10, 120, 12, 'main', 0, true).blank, null, 'no blank when tiles would be too short');
+  // In a short row the blank stays the size of one tile; the agent beside it takes the rest.
+  const four = computeLayout(4, 170, 40, 'grid', 0, true);
+  const fullRow = four.rects.filter((r) => r.y === 0);
+  const besideBlank = four.rects.find((r) => r.y === four.blank.y);
+  assert.equal(fullRow.length, 3, 'three agents across the top');
+  assert.ok(four.blank.w <= fullRow[0].w + 1, `the blank is no wider than a top tile (${four.blank.w} vs ${fullRow[0].w})`);
+  assert.ok(besideBlank.w > four.blank.w, 'the agent beside it is wider');
   const grid = computeLayout(4, 200, 50, 'grid', 0, true);
   assert.equal(grid.blank.x + grid.blank.w, 200, 'in the grid it sits at the right edge');
   assert.equal(grid.blank.y + grid.blank.h, 50, 'and at the bottom');

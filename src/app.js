@@ -8,6 +8,7 @@ import { renderBufferRow } from './render.js';
 import { statusOf } from './sessions.js';
 import { copyToClipboard } from './clipboard.js';
 import { canOpenWindows, openWindow } from './windows.js';
+import { attachedElsewhere, focusTty, ttyOf } from './focus.js';
 import { clean, fit, strWidth, truncate } from './util.js';
 
 const TOP = 1; // rows taken by the top bar
@@ -27,6 +28,11 @@ const C = {
   message: '38;5;245',
   box: '38;5;252;48;5;236',
   boxTitle: '1;38;5;231;48;5;236',
+  edge: '38;5;240',
+  edgeFocus: '1;38;5;75',
+  edgeAlert: '1;38;5;220',
+  field: '38;5;252;48;5;235',
+  fieldHint: '38;5;243;48;5;235',
 };
 const STATUS_FG = { working: 75, waiting: 220, done: 78, failed: 203, idle: 245 };
 const STATUS_MARK = { waiting: '▲', done: '✓', failed: '✗', idle: '·' };
@@ -91,6 +97,15 @@ export class App {
     this.leaderPending = false;
     this.helpOpen = false;
     this.promptText = null; // the command being typed for a new agent, while the prompt is open
+    this.hidden = new Set(o.hidden || []); // agents you chose not to show
+    this.onHidden = o.onHidden; // called with the hidden ids when the choice changes
+    this.everyone = []; // every agent found, shown or not
+    this.picker = null; // { cursor } while the choose-agents list is open
+    this.readOnlyHintAt = 0;
+    this.readHidden = o.readHidden; // reads the saved choice, which other windows may change
+    this.drafts = new Map(); // id -> the message being typed in that tile's box
+    this.live = null; // { id, name, pane } while a background agent is open live, full window
+    this.warnedTwice = new Set(); // sessions already reported as open in two windows
     this.quitArmed = 0; // when q was pressed with agents started here still running
     this.flashText = '';
     this.flashUntil = 0;
@@ -135,6 +150,7 @@ export class App {
       this.H = this.stdout.rows || 24;
       this.prev = [];
       this.stdout.write('\x1b[0m\x1b[2J');
+      this.live?.pane.resize(Math.max(2, this.W - 2), Math.max(1, this.H - TOP - 2));
       this.relayout();
       // Dragging a window's edge sends many sizes: only once it settles may agents
       // move to or from another window.
@@ -165,6 +181,10 @@ export class App {
     clearTimeout(this.drawTimer);
     clearTimeout(this.flushTimer);
     clearTimeout(this.refitTimer);
+    if (this.live) {
+      clearInterval(this.live.timer);
+      this.live.pane.dispose();
+    }
     this.stdin.off('data', this.onData);
     this.stdin.off('end', this.onEnd);
     this.stdout.off('resize', this.onResize);
@@ -201,6 +221,8 @@ export class App {
       const all = await this.provider.list();
       if (this.stopped || gen !== this.gen) return;
       this.error = '';
+      // Every window reads the same saved choice, so they agree on what is shown.
+      if (this.readHidden) this.hidden = new Set(this.readHidden());
       this.apply(all);
       this.manageWindows(this.pages);
       this.emptyPolls = this.order.length ? 0 : this.emptyPolls + 1;
@@ -216,8 +238,30 @@ export class App {
   }
 
   /** Take a fresh list of agents: open tiles for new ones, close tiles for gone ones. */
-  apply(all, { quiet = false } = {}) {
+  apply(everyone, { quiet = false } = {}) {
     const firstLoad = !this.loaded;
+    // An agent started here (claude or codex in a tile) is also reported by Claude Code
+    // or Codex: keep its own tile and drop the second, watched copy.
+    const started = everyone.filter((s) => s.launched);
+    const pids = new Set(started.map((s) => this.panes.get(s.id)?.proc?.pid).filter(Boolean).map(String));
+    const codexHere = started.filter((s) => s.program === 'codex');
+    everyone = everyone.filter((s) => {
+      if (s.launched) return true;
+      if (s.pid && pids.has(String(s.pid))) return false;
+      if (String(s.id).startsWith('codex-')) {
+        const at = Number(s.startedAt) || 0;
+        return !codexHere.some((l) => l.cwd === s.cwd && at >= Math.floor(Number(l.startedAt) / 1000) - 5000);
+      }
+      return true;
+    });
+    this.everyone = everyone;
+    for (const s of everyone) {
+      if (s.copies > 1 && !this.warnedTwice.has(s.id)) {
+        this.warnedTwice.add(s.id);
+        this.flash(`${truncate(clean(s.name), 24)} is open in ${s.copies} windows: close all but one, or they scramble each other`, 8000);
+      }
+    }
+    const all = everyone.filter((s) => s.launched || !this.hidden.has(s.id));
     this.all = all;
     // If the agents this window was paging through have gone, fall back to the last
     // window that still has some. (A window opened for the overflow closes instead.)
@@ -313,6 +357,230 @@ export class App {
     return Math.max(1, Math.ceil((this.all.length - own) / this.shareFor(this.perWindow, own)));
   }
 
+  // ───────────────────────────── talking to agents ─────────────────────────────
+
+  /** How a message typed in a tile reaches its agent: 'queue', 'live', or not at all. */
+  canMessage(s) {
+    if (!s?.watch) return null;
+    if (String(s.id).startsWith('codex-')) return 'queue';
+    if (s.kind === 'background' && this.provider.attachCommand) return 'live';
+    return null;
+  }
+
+  /** Keys typed into a tile that follows a transcript go to its message box. */
+  typeInBox(s, data) {
+    if (!this.canMessage(s)) {
+      if (data.includes('\r')) return void this.jumpTo(s);
+      if (Date.now() - this.readOnlyHintAt > 4000) {
+        this.readOnlyHintAt = Date.now();
+        this.flash(`${truncate(clean(s.name), 24)} runs in its own window: Enter jumps to it`, 4000);
+      }
+      return;
+    }
+    let draft = this.drafts.get(s.id) || '';
+    while (data) {
+      const [key, rest] = takeKey(data);
+      data = rest;
+      if (key === 'enter') {
+        const text = draft.trim();
+        draft = '';
+        if (text) void this.deliver(s, text);
+      } else if (key === '\x7f' || key === '\b') draft = [...draft].slice(0, -1).join('');
+      else if (key === '\x15' || key === 'esc') draft = '';
+      else if ([...key].length === 1 && key >= ' ') draft += key;
+    }
+    this.drafts.set(s.id, draft);
+    this.schedule();
+  }
+
+  async deliver(s, text) {
+    const name = truncate(clean(s.name), 28);
+    if (this.canMessage(s) === 'queue') {
+      this.flash(`Sending to ${name}…`);
+      const ok = await this.provider.send(s, text);
+      if (this.stopped) return;
+      this.flash(ok ? `Queued for ${name}: Codex takes it next` : `Could not queue it for ${name} (codex queue failed)`, 5000);
+      return;
+    }
+    await this.openLive(s, text);
+  }
+
+  /** Bring the terminal window a session runs in to the front. */
+  async jumpTo(s) {
+    const name = truncate(clean(s.name), 28);
+    const tty = s.pid ? await ttyOf(s.pid) : null;
+    if (this.stopped) return;
+    if (tty && (await focusTty(tty))) this.flash(`Switched to ${name}'s window`);
+    else this.flash(tty ? `${name} runs in the terminal on ${tty}: type there` : `${name} runs in a window of its own: type there`, 5000);
+  }
+
+  /**
+   * Open a Claude Code background agent live, filling the window, so you can talk to
+   * it. `text`, when given, is typed in and sent once the session has drawn itself.
+   * A session already open in another window is not opened a second time: two windows
+   * on one session scramble each other, so that window is brought forward instead.
+   */
+  async openLive(s, text = '') {
+    if (!s) return;
+    if (this.provider.attachCommand && !this.canMessage(s) && s.pid) return this.jumpTo(s);
+    const cmd = this.provider.attachCommand?.(s);
+    if (!cmd) {
+      this.flash('Only Claude Code background agents can be opened live: type in the others\' own windows');
+      return;
+    }
+    const name = truncate(clean(s.name), 28);
+    const other = await attachedElsewhere(s.id);
+    if (this.stopped || this.live) return;
+    if (other) {
+      if (text) this.drafts.set(s.id, text); // not sent: keep it in the box
+      const moved = await focusTty(other.tty);
+      this.flash(
+        moved
+          ? `${name} is already open in another window: switched to it`
+          : `${name} is already open in another window (${other.tty}): close it there first`,
+        6000,
+      );
+      return;
+    }
+    const pane = new Pane({
+      id: `live:${s.id}`,
+      command: cmd,
+      cols: Math.max(2, this.W - 2),
+      rows: Math.max(1, this.H - TOP - 2),
+      onDirty: () => this.schedule(),
+      onBell: () => this.stdout.write('\x07'),
+    });
+    this.live = { id: s.id, name: clean(s.name), pane, timer: null };
+    if (text) {
+      const started = Date.now();
+      let seen = pane.version;
+      let quietSince = started;
+      this.live.timer = setInterval(() => {
+        if (this.live?.pane !== pane) return;
+        const now = Date.now();
+        if (pane.version !== seen) {
+          seen = pane.version;
+          quietSince = now;
+        }
+        // Wait for the session to finish drawing, so the message lands in its input.
+        if ((now - started > 1500 && now - quietSince > 700) || now - started > 8000) {
+          clearInterval(this.live.timer);
+          this.live.timer = null;
+          pane.write(text);
+          setTimeout(() => !pane.exited && pane.write('\r'), 250);
+        }
+      }, 150);
+    }
+    this.prev = [];
+    this.flash(`${truncate(this.live.name, 28)} is open live: ${this.leader.label} z goes back to the grid`, 6000);
+  }
+
+  closeLive(message = 'Back to the grid: the agent keeps running') {
+    if (!this.live) return;
+    clearInterval(this.live.timer);
+    this.live.pane.dispose();
+    this.rowCache.delete(`live:${this.live.id}`);
+    this.live = null;
+    this.prev = [];
+    this.flash(message);
+  }
+
+  // ───────────────────────────── choosing agents ─────────────────────────────
+
+  /** What kind of agent a session is, in a word or two. */
+  kindOf(s) {
+    if (s.launched) return 'started here';
+    if (String(s.id).startsWith('codex-')) return 'Codex';
+    if (s.kind === 'background') return 'Claude background';
+    return 'Claude Code';
+  }
+
+  openPicker() {
+    if (!this.everyone.length) {
+      this.flash('No agents to choose from yet');
+      return;
+    }
+    this.picker = { cursor: 0 };
+    this.schedule();
+  }
+
+  setShown(ids, shown) {
+    // An agent started here stops when its tile goes, so it is never hidden: x closes it.
+    const own = new Set(this.everyone.filter((s) => s.launched).map((s) => s.id));
+    if (!shown && ids.length === 1 && own.has(ids[0])) {
+      this.flash(`Agents started here always show: ${this.leader.label} x closes one`);
+      return;
+    }
+    ids = ids.filter((id) => !own.has(id));
+    if (this.readHidden) this.hidden = new Set([...this.readHidden(), ...this.hidden]);
+    for (const id of ids) {
+      if (shown) this.hidden.delete(id);
+      else this.hidden.add(id);
+    }
+    this.onHidden?.([...this.hidden]);
+    this.apply(this.everyone, { quiet: true });
+  }
+
+  /** Keys while the choose-agents list is open. */
+  pickerKey(ev) {
+    const list = this.everyone;
+    const p = this.picker;
+    if (!list.length) this.picker = null;
+    else if (ev.type === 'leader') {
+      this.picker = null;
+    } else if (ev.type === 'data') {
+      let data = ev.data;
+      while (data && this.picker) {
+        const [key, rest] = takeKey(data);
+        data = rest;
+        if (key === 'up' || key === 'k') p.cursor = Math.max(0, p.cursor - 1);
+        else if (key === 'down' || key === 'j') p.cursor = Math.min(list.length - 1, p.cursor + 1);
+        else if (key === ' ' || key === 'x') {
+          const s = list[p.cursor];
+          if (s) this.setShown([s.id], this.hidden.has(s.id));
+        } else if (key === 'a') this.setShown(list.map((s) => s.id), true);
+        else if (key === 'n') this.setShown(list.map((s) => s.id), false);
+        else if (key === 'enter' || key === 'esc' || key === 'q') this.picker = null;
+      }
+    }
+    this.schedule();
+  }
+
+  drawPicker(put) {
+    const list = this.everyone;
+    const p = this.picker;
+    if (!list.length) {
+      this.picker = null; // every agent went away while it was open
+      return;
+    }
+    p.cursor = Math.min(p.cursor, list.length - 1);
+    const w = Math.min(this.W - 2, 84);
+    const room = Math.max(1, Math.min(list.length, this.H - TOP - 7));
+    if (w < 30) return;
+    const first = Math.max(0, Math.min(p.cursor - Math.floor(room / 2), list.length - room));
+    const x = Math.floor((this.W - w) / 2);
+    const y = TOP + Math.max(0, Math.floor((this.H - TOP - (room + 6)) / 2));
+    const inner = w - 2;
+    const row = (sgr, text) => style(C.box, '│') + style(sgr, fit(text, inner)) + style(C.box, '│') + '\x1b[0m';
+    const shown = list.filter((s) => s.launched || !this.hidden.has(s.id)).length;
+    put(y, x, style(C.box, `╭${'─'.repeat(inner)}╮`) + '\x1b[0m');
+    put(y + 1, x, row(C.boxTitle, `  Show which agents?   ${shown} of ${list.length} shown`));
+    put(y + 2, x, row(C.box, ''));
+    for (let i = 0; i < room; i++) {
+      const s = list[first + i];
+      const mark = s.launched ? '[•]' : this.hidden.has(s.id) ? '[ ]' : '[x]';
+      const kind = this.kindOf(s);
+      const where = s.cwd ? s.cwd.split('/').filter(Boolean).pop() || s.cwd : '';
+      const meta = `${kind}${where ? ` · ${where}` : ''}`;
+      const nameW = Math.max(8, inner - 8 - strWidth(meta) - 2);
+      const text = `  ${mark} ${fit(clean(s.name), nameW)}  ${meta}`;
+      put(y + 3 + i, x, row(first + i === p.cursor ? C.focus : C.box, text));
+    }
+    put(y + 3 + room, x, row(C.box, ''));
+    put(y + 4 + room, x, row(C.message, '  ↑↓ move · space show/hide · a all · n none · Enter done'));
+    put(y + 5 + room, x, style(C.box, `╰${'─'.repeat(inner)}╯`) + '\x1b[0m');
+  }
+
   // ───────────────────────────── agents started here ─────────────────────────────
 
   openPrompt() {
@@ -354,7 +622,7 @@ export class App {
   launchAgent(cmd) {
     const session = this.provider.launch?.(cmd);
     if (!session) return;
-    this.apply([...this.all, { ...session }], { quiet: true });
+    this.apply([...this.everyone, { ...session }], { quiet: true });
     this.setFocus(session.id);
     this.flash(`Started ${truncate(clean(session.name), 30)}: it stops when agentgrid quits`, 5000);
   }
@@ -367,7 +635,7 @@ export class App {
       return;
     }
     this.provider.close(id);
-    this.apply(this.all.filter((x) => x.id !== id), { quiet: true });
+    this.apply(this.everyone.filter((x) => x.id !== id), { quiet: true });
     this.flash(`Closed ${truncate(clean(s.name), 30)}`);
   }
 
@@ -389,7 +657,7 @@ export class App {
   refit() {
     if (this.stopped) return;
     if (this.loaded && this.perWindow !== this.fitted) {
-      this.apply(this.all, { quiet: true });
+      this.apply(this.everyone, { quiet: true });
       this.manageWindows(this.pages);
     }
     this.relayout();
@@ -400,7 +668,7 @@ export class App {
     if (next === this.page) return;
     this.page = next;
     this.focusId = null;
-    this.apply(this.all, { quiet: true });
+    this.apply(this.everyone, { quiet: true });
     this.schedule();
   }
 
@@ -465,6 +733,7 @@ export class App {
     this.tiles = tiles;
     this.frozenPer = 0;
     this.all = [];
+    this.everyone = [];
     this.sessions = new Map();
     this.order = [];
     this.opened = [];
@@ -488,13 +757,32 @@ export class App {
     return this.focusId ? this.panes.get(this.focusId) : undefined;
   }
 
+  /** Whether a tile has a message box: tiles that follow a transcript take messages there. */
+  hasBox(id, r) {
+    return Boolean(this.sessions.get(id)?.watch) && r.h >= 6;
+  }
+
+  /**
+   * The part of a tile its agent draws in: inside the outline, above the message box.
+   * The outline takes the first and last row and column (plus a margin inside it); the
+   * title sits in the top edge.
+   */
+  inner(id, r) {
+    // One blank column inside each side of the outline keeps text off the border.
+    return {
+      x: r.x + 2,
+      y: r.y + 1,
+      w: Math.max(2, r.w - 4),
+      h: Math.max(1, r.h - 2 - (this.hasBox(id, r) ? 1 : 0)),
+    };
+  }
+
   relayout() {
     const areaH = Math.max(0, this.H - TOP);
     this.layout = computeLayout(this.order.length, this.W, areaH, this.view, this.focusIndex(), this.pip);
     this.order.forEach((id, i) => {
       const r = this.layout.rects[i];
-      const cols = r.w;
-      const rows = r.h - 1;
+      const { w: cols, h: rows } = this.inner(id, r);
       const pane = this.panes.get(id);
       if (pane) {
         pane.resize(cols, rows);
@@ -596,6 +884,11 @@ export class App {
         }
         continue;
       }
+      if (this.picker) {
+        if (ev.type !== 'mouse') this.pickerKey(ev);
+        continue;
+      }
+      if (this.live && (ev.type === 'mouse' || ev.type === 'shift-arrow')) continue;
       if (this.promptText !== null) {
         if (ev.type !== 'mouse') this.promptKey(ev);
         continue;
@@ -634,6 +927,11 @@ export class App {
 
   /** Hand typed input to the focused agent, unchanged. */
   send(data) {
+    if (this.live) {
+      const lp = this.live.pane;
+      if (!lp.exited) lp.write(lp.term.modes.applicationCursorKeysMode ? data.replace(/\x1b\[([ABCDHF])/g, '\x1bO$1') : data);
+      return;
+    }
     const pane = this.focused();
     if (!pane) return;
     if (pane.exited) {
@@ -643,6 +941,8 @@ export class App {
       }
       return;
     }
+    const s = this.sessions.get(this.focusId);
+    if (s?.watch) return this.typeInBox(s, data);
     if (pane.scrollOffset) {
       pane.scrollOffset = 0;
       pane.version++;
@@ -657,6 +957,10 @@ export class App {
   }
 
   command(key) {
+    if (this.live) {
+      if (key === 'z' || key === 'b' || key === 'enter' || key === 'esc') return this.closeLive();
+      if (key !== 'q' && key !== '?') return this.flash(`${this.leader.label} z goes back to the grid`);
+    }
     if (/^[0-9]$/.test(key)) {
       const number = key === '0' ? 10 : Number(key);
       const id = this.order[number - 1];
@@ -706,6 +1010,10 @@ export class App {
         return void this.openSub(this.sessions.get(this.focusId));
       case 'S':
         return void this.openSub(this.sessions.get(this.focusId), true);
+      case 'a':
+        return this.openPicker();
+      case 'o':
+        return void this.openLive(this.sessions.get(this.focusId));
       case 'c':
         return this.openPrompt();
       case 'x':
@@ -741,7 +1049,13 @@ export class App {
       const top = r.y + TOP;
       if (x >= r.x && x < r.x + r.w && y >= top && y < top + r.h) {
         const id = this.order[i];
-        return { id, pane: this.panes.get(id), part: y === top ? 'title' : 'body', col: x - r.x, row: y - top - 1 };
+        const pane = this.panes.get(id);
+        if (y === top) return { id, pane, part: 'title', col: x - r.x, row: 0 };
+        const box = this.inner(id, r);
+        const inside = x >= box.x && x < box.x + box.w && y - TOP >= box.y && y - TOP < box.y + box.h;
+        // The outline and the message box: a click there only picks the tile.
+        if (!inside) return { id, pane, part: 'edge', col: 0, row: 0 };
+        return { id, pane, part: 'body', col: x - box.x, row: y - TOP - box.y };
       }
     }
     return null;
@@ -755,7 +1069,7 @@ export class App {
     if (!r || !pane) return null;
     return {
       pane,
-      col: Math.max(0, Math.min(pane.cols - 1, x - r.x)),
+      col: Math.max(0, Math.min(pane.cols - 1, x - this.inner(id, r).x)),
       row: Math.max(0, Math.min(pane.rows - 1, y - (r.y + TOP) - 1)),
     };
   }
@@ -835,6 +1149,10 @@ export class App {
     const hit = this.hit(ev.x, ev.y);
     if (!hit) return;
     const wasFocused = hit.id === this.focusId;
+    if (hit.part === 'edge') {
+      if (!ev.release && !ev.motion && !ev.wheel) this.setFocus(hit.id);
+      return;
+    }
     if (hit.part === 'title') {
       const part = (this.titleRegions.get(hit.id) || []).find((r) => hit.col >= r.x0 && hit.col < r.x1);
       if (part) {
@@ -945,6 +1263,7 @@ export class App {
     if (this.leaderPending) hint = { text: ` ${this.leader.label} then a key · ? for the list `, sgr: C.focus };
     else if (this.error) hint = { text: ` ${this.error} `, sgr: C.alert };
     else if (this.flashText) hint = { text: ` ${this.flashText} `, sgr: C.focus };
+    else if (this.provider.warning) hint = { text: ` ${this.provider.warning} `, sgr: C.alert };
     else hint = { text: ` ${this.leader.label} ? help `, sgr: C.barText, action: () => { this.helpOpen = true; this.schedule(); } };
     right.push(hint);
 
@@ -1080,6 +1399,24 @@ export class App {
     return rows;
   }
 
+  /** A tile's message box: what is being typed, or what typing there would do. */
+  messageField(s, width, focused) {
+    const draft = this.drafts.get(s.id) || '';
+    const how = this.canMessage(s);
+    if (how && (draft || focused)) {
+      const room = Math.max(1, width - 3);
+      let text = draft;
+      while (strWidth(text) > room - 1) text = [...text].slice(1).join(''); // keep the end in view
+      return { text: style(C.field, fit(` ❯ ${text}`, width)) + '\x1b[0m', cursor: focused ? 3 + strWidth(text) : -1 };
+    }
+    const hint = !how
+      ? '  in its own window · Enter jumps to it'
+      : how === 'queue'
+        ? `  message ${clean(s.name)}…`
+        : `  message ${clean(s.name)}… (opens it live)`;
+    return { text: style(C.fieldHint, fit(hint, width)) + '\x1b[0m', cursor: -1 };
+  }
+
   centred(lines, width, height, sgr) {
     const rows = [];
     const top = Math.max(0, Math.floor((height - lines.length) / 2));
@@ -1098,6 +1435,10 @@ export class App {
       ['', 'click a tile, or its tab in the top bar'],
       ['', `${L} then 1-9 (0 for tile 10) · ${L} then an arrow · ${L} n / p`],
       ['Next agent waiting', `${L} w`],
+      ['Talk to an agent', 'type in its tile\'s box, then Enter (Codex: queued · Claude background: opens it live)'],
+      ['', `${L} o  opens a background agent live, or jumps to a session's own window`],
+      ['', `${L} z  back to the grid (the agent keeps running)`],
+      ['Choose agents', `${L} a  tick which agents show (remembered next time)`],
       ['Start an agent', `${L} c  then any command: codex, gemini, aider, a shell`],
       ['', `${L} x  closes one you started (they stop when agentgrid quits)`],
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
@@ -1156,7 +1497,18 @@ export class App {
     put(0, 0, this.topBar());
     let cursor = null;
 
-    if (!this.order.length) {
+    if (this.live) {
+      const { pane, name, id } = this.live;
+      if (pane.exited) queueMicrotask(() => this.closeLive(`${truncate(name, 28)} closed its live view: back to the grid`));
+      const head = ` ● live · ${name} · ${this.leader.label} z back to the grid · it keeps running either way `;
+      put(TOP, 0, style(C.edgeFocus, '╭─') + style(C.focus, fit(head, Math.max(0, W - 4))) + style(C.edgeFocus, '─╮') + '\x1b[0m');
+      const body = this.paneRows(`live:${id}`, pane);
+      const side = style(C.edgeFocus, '│');
+      for (let y = 0; y < pane.rows; y++) put(TOP + 1 + y, 0, side + (body[y] ?? ' '.repeat(pane.cols)) + side + '\x1b[0m');
+      put(TOP + 1 + pane.rows, 0, style(C.edgeFocus, `╰${'─'.repeat(Math.max(0, W - 2))}╯`) + '\x1b[0m');
+      const buf = pane.term.buffer.active;
+      if (!pane.exited && !pane.cursorHidden && buf.cursorY < pane.rows) cursor = { x: 1 + Math.min(buf.cursorX, pane.cols - 1), y: TOP + 1 + buf.cursorY };
+    } else if (!this.order.length) {
       let lines;
       if (!this.loaded) lines = ['Looking for agents…'];
       else if (this.error) lines = [this.error, '', 'Trying again every few seconds.', `${this.leader.label} q quits.`];
@@ -1165,12 +1517,14 @@ export class App {
         lines = [`No agents in window ${this.page + 1} right now.`, '', `${this.leader.label} [ goes back to the previous window.`];
       else
         lines = [
-          'No background agents are running.',
+          this.everyone.length ? 'Every agent is hidden.' : 'No agents are running.',
           '',
-          'Start one and it gets a tile here on its own:',
-          'claude --bg "your prompt"    or    /bg inside a session',
-          '',
-          `Or ${this.leader.label} c starts any agent here: codex, gemini, aider...`,
+          ...(this.everyone.length
+            ? [`${this.leader.label} a chooses which agents to show.`]
+            : [
+                'Open Claude Code or Codex in any terminal window and it gets a tile here,',
+                `or ${this.leader.label} c starts any agent right here: claude, codex, gemini, aider...`,
+              ]),
           '',
           `${this.leader.label} q quits.`,
         ];
@@ -1180,32 +1534,55 @@ export class App {
         const id = this.order[i];
         const r = this.layout.rects[i];
         const pane = this.panes.get(id);
+        const s = this.sessions.get(id);
         const top = r.y + TOP;
-        put(top, r.x, this.paneTitle(i, id, r.w));
+        const box = this.inner(id, r);
+        const focused = id === this.focusId;
+        const edge = statusOf(s).key === 'waiting' ? C.edgeAlert : focused ? C.edgeFocus : C.edge;
+        // The outline: the title sits in its top edge, the way a framed window's does.
+        const title = this.paneTitle(i, id, Math.max(0, r.w - 4));
+        this.titleRegions.set(id, (this.titleRegions.get(id) || []).map((g) => ({ ...g, x0: g.x0 + 2, x1: g.x1 + 2 })));
+        put(top, r.x, style(edge, '╭─') + title + style(edge, '─╮') + '\x1b[0m');
         const body = pane.exited
           ? this.centred(
-              this.sessions.get(id)?.launched
+              s?.launched
                 ? [pane.exitText, '', 'Press Enter to start it again,', `or ${this.leader.label} x to close the tile.`]
-                : [pane.exitText, '', 'Press Enter to reattach.'],
-              r.w,
-              r.h - 1,
+                : [pane.exitText, '', s?.watch ? 'Press Enter to follow it again.' : 'Press Enter to reattach.'],
+              box.w,
+              box.h,
               C.message,
             )
           : this.paneRows(id, pane);
-        for (let y = 0; y < r.h - 1; y++) put(top + 1 + y, r.x, body[y] ?? `\x1b[0m${' '.repeat(r.w)}`);
-        if (id === this.focusId && !pane.exited && !pane.cursorHidden && pane.scrollOffset === 0) {
+        const side = style(edge, '│');
+        const left = `${side}\x1b[0m `;
+        const right = `\x1b[0m ${side}`;
+        for (let y = 0; y < box.h; y++) {
+          put(top + 1 + y, r.x, left + (body[y] ?? `\x1b[0m${' '.repeat(box.w)}`) + right + '\x1b[0m');
+        }
+        let bottom = top + 1 + box.h;
+        if (this.hasBox(id, r)) {
+          const field = this.messageField(s, box.w, focused);
+          put(bottom, r.x, left + field.text + right + '\x1b[0m');
+          if (field.cursor >= 0) cursor = { x: box.x + field.cursor, y: bottom };
+          bottom++;
+        }
+        put(bottom, r.x, style(edge, `╰${'─'.repeat(Math.max(0, r.w - 2))}╯`) + '\x1b[0m');
+        if (focused && !s?.watch && !pane.exited && !pane.cursorHidden && pane.scrollOffset === 0) {
           const buf = pane.term.buffer.active;
-          if (buf.cursorY < r.h - 1) cursor = { x: r.x + Math.min(buf.cursorX, r.w - 1), y: top + 1 + buf.cursorY };
+          if (buf.cursorY < box.h) cursor = { x: box.x + Math.min(buf.cursorX, box.w - 1), y: top + 1 + buf.cursorY };
         }
       }
       const b = this.layout.blank;
       if (b) for (let y = 0; y < b.h; y++) put(b.y + TOP + y, b.x, `\x1b[0m${' '.repeat(b.w)}`);
       for (const d of this.layout.dividers) {
-        for (let y = 0; y < d.h; y++) put(d.y + TOP + y, d.x, style(C.divider, '│') + '\x1b[0m');
+        for (let y = 0; y < d.h; y++) put(d.y + TOP + y, d.x, '\x1b[0m ');
       }
     }
     if (this.helpOpen) {
       this.drawHelp(put);
+      cursor = null;
+    } else if (this.picker) {
+      this.drawPicker(put);
       cursor = null;
     }
 

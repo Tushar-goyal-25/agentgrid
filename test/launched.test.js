@@ -21,7 +21,7 @@ test('agents started here sit beside the ones the base provider finds', async ()
   assert.equal(mine.launched, true);
   assert.equal(mine.name, 'codex');
   // Run through the shell so quoting, pipes and PATH lookups work as typed.
-  assert.deepEqual(p.command(mine).args, ['-c', 'codex --model o4']);
+  assert.deepEqual(p.command(mine).args, ['-c', 'exec codex --model o4']);
   assert.deepEqual(p.command(list[0]).args, ['attach', 'c1'], 'base agents still attach');
   assert.equal(p.children(mine), null, 'started agents have no sub-agent records');
   assert.deepEqual(p.children(list[0]), { key: 's1' });

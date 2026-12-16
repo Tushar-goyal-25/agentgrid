@@ -41,7 +41,7 @@ export function withLaunched(base) {
       return sortSessions([...found, ...started.map((s) => ({ ...s }))]);
     },
     command(session) {
-      if (session.launched) return { file: process.env.AGENTGRID_SHELL || SHELL, args: ['-c', session.cmd] };
+      if (session.launched) return { file: process.env.AGENTGRID_SHELL || SHELL, args: ['-c', `exec ${session.cmd}`] };
       return base.command(session);
     },
     children(session) {
@@ -78,6 +78,15 @@ export function withLaunched(base) {
       if (i < 0) return false;
       started.splice(i, 1);
       return true;
+    },
+    attachCommand(session) {
+      return session.launched ? null : (base?.attachCommand?.(session) ?? null);
+    },
+    send(session, text) {
+      return session.launched ? Promise.resolve(false) : (base?.send?.(session, text) ?? Promise.resolve(false));
+    },
+    get warning() {
+      return base?.warning || '';
     },
     dispose() {
       base?.dispose?.();

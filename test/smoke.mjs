@@ -26,13 +26,13 @@ for (const f of [`prebuilds/${process.platform}-${process.arch}/spawn-helper`, '
   if (fs.existsSync(file)) fs.chmodSync(file, 0o755);
 }
 
-function launch(args, cols = 150, rows = 44) {
+function launch(args, cols = 150, rows = 44, env = {}) {
   const term = new Terminal({ cols, rows, allowProposedApi: true });
   const proc = pty.spawn(process.execPath, [BIN, ...args], {
     name: 'xterm-256color',
     cols,
     rows,
-    env: { ...process.env, TERM_PROGRAM: 'smoke-test', COLORTERM: 'truecolor' },
+    env: { ...process.env, TERM_PROGRAM: 'smoke-test', COLORTERM: 'truecolor', XDG_CONFIG_HOME: os.tmpdir(), ...env },
   });
   let exit = null;
   proc.onData((d) => term.write(d));
@@ -290,6 +290,71 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   const end = Date.now() + 3000;
   while (!g.exit && Date.now() < end) await sleep(50);
   assert.equal(g.exit?.exitCode, 0, 'the second q quits');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── 6. sessions in other windows: a Claude Code and a Codex session are followed live; the picker hides one ──
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  const cwd = '/work/shop';
+  const sid = '11111111-2222-3333-4444-555555555555';
+  // A stand-in `claude` that reports one session open in another terminal window.
+  const claude = path.join(dir, 'claude');
+  const listing = JSON.stringify([{ pid: '4242', kind: 'interactive', cwd, sessionId: sid, name: 'checkout-redesign', status: 'busy', startedAt: '1' }]);
+  fs.writeFileSync(claude, `#!/bin/sh\necho '${listing}'\n`, { mode: 0o755 });
+  const project = path.join(dir, 'claude-home', 'projects', '-work-shop');
+  fs.mkdirSync(project, { recursive: true });
+  const transcript = path.join(project, `${sid}.jsonl`);
+  const rec = (r) => fs.appendFileSync(transcript, `${JSON.stringify(r)}\n`);
+  rec({ type: 'user', message: { content: 'redesign the checkout page' } });
+  rec({ type: 'assistant', message: { content: [{ type: 'text', text: 'Reading the checkout code first.' }] } });
+  // A Codex session written to a moment ago.
+  const t = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  const day = path.join(dir, 'codex-home', 'sessions', String(t.getFullYear()), two(t.getMonth() + 1), two(t.getDate()));
+  fs.mkdirSync(day, { recursive: true });
+  const rollout = path.join(day, 'rollout-2026-12-16T10-00-00-01a1f438-dcf1-76a3-a245-63b61254ab99.jsonl');
+  fs.writeFileSync(rollout, [
+    { type: 'session_meta', payload: { cwd: '/work/api' } },
+    { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'add rate limits to the api' }] } } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Looking at the middleware.' }] } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+  const env = { CLAUDE_CONFIG_DIR: path.join(dir, 'claude-home'), CODEX_HOME: path.join(dir, 'codex-home'), XDG_CONFIG_HOME: dir };
+  const g = launch(['--claude', claude, '--interval', '500'], 160, 40, env);
+  let lines = await g.until(
+    (l) => l.some((x) => x.includes('Reading the checkout code first.')) && l.some((x) => x.includes('Looking at the middleware.')),
+    'both sessions followed in their tiles',
+  );
+  g.show('a Claude Code and a Codex session, watched');
+  assert.match(lines[0], /checkout-redesign/);
+  assert.match(lines[0], /add rate limits/);
+
+  // New work in the other window shows up here.
+  rec({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'src/checkout.tsx' } }] } });
+  await g.until((l) => l.some((x) => x.includes('Edit src/checkout.tsx')), 'new work appears live');
+
+  // Typing into a watched tile points you at its own window instead.
+  g.send(`${LEADER}1`);
+  g.send('hello');
+  await g.until((l) => /runs in its own window/.test(l[0]), 'the read-only hint');
+
+  // The picker hides the Codex session, and the choice is saved for next time.
+  g.send(`${LEADER}a`);
+  await g.until((l) => l.some((x) => x.includes('Show which agents?')), 'the picker');
+  g.show('picker');
+  g.send('\x1b[B ');
+  await g.until((l) => l.some((x) => x.includes('1 of 2 shown')), 'one hidden');
+  g.send('\r');
+  lines = await g.until((l) => !/add rate limits/.test(l[0]) && !l.some((x) => x.includes('Show which')), 'the Codex tile is gone');
+  assert.match(lines[0], /checkout-redesign/);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'agentgrid', 'hidden.json'), 'utf8'));
+  assert.deepEqual(saved, ['codex-01a1f438-dcf1-76a3-a245-63b61254ab99']);
+
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0, 'quits at once: nothing here was started by agentgrid');
   fs.rmSync(dir, { recursive: true, force: true });
 }
 

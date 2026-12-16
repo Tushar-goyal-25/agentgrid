@@ -7,6 +7,10 @@ import { claudeProvider } from './sessions.js';
 import { subagentProvider } from './subagents.js';
 import { demoProvider } from './demo.js';
 import { withLaunched } from './launched.js';
+import { codexProvider } from './codex.js';
+import { mergeProviders } from './providers.js';
+import os from 'node:os';
+import path from 'node:path';
 import { VIEWS } from './layout.js';
 import { parseLeader } from './util.js';
 
@@ -14,8 +18,9 @@ const BIN = fileURLToPath(new URL('../bin/agentgrid.js', import.meta.url));
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 const HELP = `agentgrid ${PKG.version}
-See every coding agent at once, tiled in one terminal window: Claude Code background
-agents on their own, and any other agent (Codex, Gemini CLI, Aider...) started here.
+See every coding agent at once, tiled in one terminal window. Claude Code and Codex
+sessions open in other terminal windows show up on their own and are followed live;
+any other agent (Gemini CLI, Aider, a shell...) can be started right here.
 
 Usage
   agentgrid [options]
@@ -30,7 +35,9 @@ Options
   --pip                       Keep one tile empty, for a picture-in-picture video to sit over
   --run <command>             Start an agent in a tile of its own, e.g. --run codex.
                               Repeat for more. These stop when agentgrid quits
-  --no-claude                 Do not look for Claude Code agents: only show --run ones
+  --no-claude                 Do not show Claude Code sessions
+  --no-codex                  Do not show Codex sessions
+  --no-bg                     Do not show Claude Code background agents
   --window <n>                Show the nth window's agents (window 2 = those that overflow window 1)
   --window-cmd <command>      How to open another terminal window. {cmd} is replaced
                               by the command to run in it. Needed for terminals other
@@ -47,7 +54,8 @@ Options
   -v, --version               Show the version
 
 Inside the grid
-  The command key then c starts any agent (codex, gemini, aider, a shell) in a new tile.
+  The command key then a chooses which agents show; then c starts any agent (gemini,
+  aider, a shell) in a new tile.
   Shift+arrows or a click switches agent. "full" on a tile makes it fill the window.
   The command key (ctrl-\\ unless changed) followed by ? lists every key; followed
   by s it opens the focused agent's sub-agents; followed by q it quits. Quitting
@@ -71,6 +79,8 @@ export function parseArgs(argv) {
     pip: false,
     run: [],
     claudeAgents: true,
+    codex: true,
+    bg: true,
     autoClose: false,
     windowCmd: undefined,
     cwd: undefined,
@@ -132,6 +142,12 @@ export function parseArgs(argv) {
         break;
       case '--no-claude':
         o.claudeAgents = false;
+        break;
+      case '--no-codex':
+        o.codex = false;
+        break;
+      case '--no-bg':
+        o.bg = false;
         break;
       case '--pip':
         o.pip = true;
@@ -201,9 +217,33 @@ function forwarded(o, demoDir, sub) {
   else {
     args.push('--claude', o.claude);
     if (!o.claudeAgents) args.push('--no-claude');
+    if (!o.codex) args.push('--no-codex');
+    if (!o.bg) args.push('--no-bg');
     if (o.cwd) args.push('--cwd', o.cwd);
   }
   return args;
+}
+
+// Which agents you chose not to show, kept between runs.
+const HIDDEN_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'agentgrid', 'hidden.json');
+
+function loadHidden() {
+  try {
+    const ids = JSON.parse(fs.readFileSync(HIDDEN_FILE, 'utf8'));
+    return Array.isArray(ids) ? ids.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHidden(ids) {
+  try {
+    fs.mkdirSync(path.dirname(HIDDEN_FILE), { recursive: true });
+    // Only the most recent few hundred: old sessions never come back.
+    fs.writeFileSync(HIDDEN_FILE, JSON.stringify(ids.slice(-300)));
+  } catch {
+    // Not saved: the choice still holds until agentgrid quits.
+  }
 }
 
 export function main(argv) {
@@ -225,22 +265,24 @@ export function main(argv) {
   } else if (o.subagents) {
     provider = subagentProvider({ sessionId: o.subagents, name: o.label });
   } else {
-    provider = o.claudeAgents ? claudeProvider({ claudeBin: o.claude, cwd: o.cwd }) : null;
+    const sources = [];
+    if (o.claudeAgents) sources.push(claudeProvider({ claudeBin: o.claude, cwd: o.cwd, background: o.bg }));
+    if (o.codex) sources.push(codexProvider({ cwd: o.cwd }));
+    provider = sources.length ? mergeProviders(sources) : null;
   }
   // Any window of agents (not of one agent's sub-agents) can start agents of its own.
   if (!o.subagents && o.page === 0) {
     provider = withLaunched(provider);
-    if (!o.claudeAgents) {
-      provider.empty = ['No agents yet.', '', `${leader.label} then c starts one: codex, gemini, aider, any command.`];
-    }
     for (const cmd of o.run) provider.launch(cmd);
   } else if (!provider) {
-    fail('--no-claude leaves this window nothing to show');
+    fail('--no-claude and --no-codex leave this window nothing to show');
   }
   const currentSub = o.subagents ? { id: o.subagents, name: o.label || o.subagents.slice(0, 8) } : null;
 
   const app = new App({
     provider,
+    hidden: o.demo ? [] : loadHidden(),
+    onHidden: o.demo ? undefined : saveHidden,
     leader,
     view: o.view,
     tiles: o.tiles,

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VIEWER = fileURLToPath(new URL('./subagent-view.js', import.meta.url));
+const VIEWER = fileURLToPath(new URL('./watch-view.js', import.meta.url));
 
 // A sub-agent that has written nothing for this long without finishing was cut off
 // with its parent, not still working.
@@ -18,7 +18,7 @@ const STALE_MS = 60 * 60 * 1000;
 // A finished sub-agent keeps its tile this long, so its result can still be read.
 const KEEP_DONE_MS = 10 * 60 * 1000;
 
-function configDir() {
+export function configDir() {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
@@ -133,7 +133,7 @@ export function subagentProvider({ sessionId, name, root }) {
         }));
     },
     command(session) {
-      return { file: process.execPath, args: [VIEWER, session.file, session.meta] };
+      return { file: process.execPath, args: [VIEWER, 'sub', session.file, session.meta] };
     },
   };
 }
