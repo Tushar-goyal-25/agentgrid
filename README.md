@@ -30,6 +30,7 @@ the tile you are in; the app's own keys all use ⌘.
 | ⌘W | Hide the tile (an agent started here is closed) |
 | ⌘E | Blank tile for a picture-in-picture video |
 | ⌘R, or ↻ | Redraw every tile, or one (also done by itself after a resize or when you come back) |
+| ⌘⌫ | Delete the line being typed (as in Mac terminals) |
 | ⌘+ / ⌘- | Bigger / smaller text |
 
 Notifications (🔔 or ⌘,): a Mac notification when an agent needs you, finishes or
@@ -137,6 +138,11 @@ first).
 
 ### Blank tile for a video
 
+In the app (⌘E or the Blank tile button) it is always the same small 16:9 rectangle,
+400 × 225, about a picture-in-picture video's size, in the bottom-right corner. Only
+the tiles beside it make room.
+
+In the terminal grid:
 `--pip` keeps the last slot in the grid empty: bottom right in the grid view, bottom of
 the side column in the main view. Drag a picture-in-picture video over it and it covers
 no agent. It is never bigger than one ordinary tile: the agents take the rest of the

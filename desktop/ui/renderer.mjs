@@ -17,6 +17,9 @@ const STATE_COLORS = { waiting: '#ffd700', failed: '#ff5f5f' };
 const MARK = { working: '●', waiting: '▲', done: '✓', failed: '✗', idle: '·' };
 const CELL_W = 8; // layout units, roughly a character, so layout.js's limits mean the same here
 const CELL_H = 17;
+// The blank tile's size: about a macOS picture-in-picture video's.
+const PIP_W = 400;
+const PIP_H = 225;
 
 const state = {
   all: [], // every session the helper found
@@ -108,6 +111,11 @@ function makeTile(s) {
   term.open(body);
   // ⌘ keys belong to the app (switching tiles, views), never to the agent.
   term.attachCustomKeyEventHandler((e) => {
+    // ⌘⌫ deletes the line, as in Mac terminals: ctrl-U to the program.
+    if (e.metaKey && e.key === 'Backspace') {
+      if (e.type === 'keydown' && !t.exited) api.send({ t: 'input', id: s.id, d: '\x15' });
+      return false;
+    }
     if (e.metaKey) return false;
     // In a live Claude session, ← on an empty input line would leave for Claude's own
     // agent list and change this tile's session. It opens agentgrid's list instead.
@@ -317,30 +325,58 @@ function render() {
   }
   if (state.view === 'main' && !state.order.includes(state.mainId)) state.mainId = state.focusId;
   const big = state.view === 'main' ? Math.max(0, state.order.indexOf(state.mainId)) : Math.max(0, state.order.indexOf(state.focusId));
-  const layout = n ? computeLayout(n, W, H, state.view, big, state.pip) : { rects: [], visible: [], blank: null };
+  const layout = n ? computeLayout(n, W, H, state.view, big, false) : { rects: [], visible: [], blank: null };
   state.layout = layout;
-  const px = (r) => {
-    const sx = area.clientWidth / W;
-    const sy = area.clientHeight / H;
-    const gap = 3;
-    return {
-      left: `${Math.round(r.x * sx) + gap}px`,
-      top: `${Math.round(r.y * sy) + gap}px`,
-      width: `${Math.round(r.w * sx) - gap * 2}px`,
-      height: `${Math.round(r.h * sy) - gap * 2}px`,
-    };
-  };
+  const sx = area.clientWidth / W;
+  const sy = area.clientHeight / H;
+  const gap = 3;
+  // Each tile's box in pixels, inside a small gap.
+  const boxes = layout.rects.map((r) => ({
+    x: Math.round(r.x * sx) + gap,
+    y: Math.round(r.y * sy) + gap,
+    w: Math.round(r.w * sx) - gap * 2,
+    h: Math.round(r.h * sy) - gap * 2,
+  }));
+  // The blank tile: always the same small 16:9 rectangle, about a picture-in-picture
+  // video's size, in the bottom-right corner. Only the tile in that corner makes room.
+  let blank = null;
+  if (state.pip && n) {
+    const bw = Math.min(PIP_W, area.clientWidth - 2 * gap);
+    const bh = Math.min(PIP_H, area.clientHeight - 2 * gap);
+    blank = { x: area.clientWidth - gap - bw, y: area.clientHeight - gap - bh, w: bw, h: bh };
+    const corner = boxes.findIndex((b, i) => layout.visible.includes(i) && b.x + b.w >= area.clientWidth - gap * 2 && b.y + b.h >= area.clientHeight - gap * 2);
+    if (corner >= 0) {
+      const b = boxes[corner];
+      // Narrower if it can spare the width and still be readable, otherwise shorter.
+      if (b.w - (bw + gap * 2) >= 360 && b.h <= bh * 2.2) b.w = blank.x - gap * 2 - b.x;
+      else if (blank.y - gap * 2 - b.y >= 120) b.h = blank.y - gap * 2 - b.y;
+      else {
+        // Too short that way (the side column in main + side): squeeze the whole
+        // column above the blank tile instead.
+        const col = boxes.filter((c, i) => layout.visible.includes(i) && c.x === b.x && c.w === b.w);
+        const top = Math.min(...col.map((c) => c.y));
+        const scale = (blank.y - gap - top) / (b.y + b.h + gap - top);
+        for (const c of col) {
+          const y0 = top + (c.y - gap - top) * scale + gap;
+          const y1 = top + (c.y + c.h + gap - top) * scale - gap;
+          c.y = Math.round(y0);
+          c.h = Math.round(y1 - y0);
+        }
+      }
+    }
+  }
+  const px = (b) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${Math.max(0, b.w)}px`, height: `${Math.max(0, b.h)}px` });
   for (const [id, t] of tiles) {
     const i = state.order.indexOf(id);
     const shown = i >= 0 && layout.visible.includes(i);
     t.el.classList.toggle('hiddenTile', !shown);
     if (!shown) continue;
-    Object.assign(t.el.style, px(layout.rects[i]));
+    Object.assign(t.el.style, px(boxes[i]));
     paintTile(i, t);
   }
-  if (layout.blank) {
-    const b = el('div', 'blank', 'blank tile · put your picture-in-picture here');
-    Object.assign(b.style, px(layout.blank));
+  if (blank) {
+    const b = el('div', 'blank', 'picture-in-picture');
+    Object.assign(b.style, px(blank));
     area.append(b);
   }
   renderTabs();

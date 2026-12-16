@@ -106,6 +106,9 @@ function menu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(tpl));
 }
 
+// A check run keeps its saved view and settings to itself, away from the real app's.
+if (process.env.AGENTGRID_SHOT) app.setPath('userData', path.join(process.env.TMPDIR || '/tmp', `agentgrid-check-${process.pid}`));
+
 app.whenReady().then(() => {
   app.setName('agentgrid');
   menu();
@@ -125,7 +128,8 @@ app.whenReady().then(() => {
   // shows after a few seconds, then quits.
   if (process.env.AGENTGRID_SHOT_CMD) {
     const cmd = process.env.AGENTGRID_SHOT_CMD;
-    setTimeout(() => win?.webContents.send('command', cmd.startsWith('{') ? JSON.parse(cmd) : { t: cmd }), 5000);
+    const cmds = cmd.startsWith('[') ? JSON.parse(cmd) : [cmd.startsWith('{') ? JSON.parse(cmd) : { t: cmd }];
+    cmds.forEach((c, i) => setTimeout(() => win?.webContents.send('command', c), 5000 + i * 300));
   }
   // Keys for a check run, pressed for real after the command: AGENTGRID_SHOT_KEYS=Down,Down
   if (process.env.AGENTGRID_SHOT_KEYS) {
