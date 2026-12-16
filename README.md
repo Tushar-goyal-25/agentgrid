@@ -55,9 +55,9 @@ minutes.
 Each tile has a message box along its bottom edge. Type there and press Enter:
 
 - **Codex:** the message is queued (`codex queue`) and Codex takes it next.
-- **Claude Code background agent:** the session opens live, filling the window, with
-  your message sent. The command key then `z` goes back to the grid; the agent keeps
-  running either way.
+- **Claude Code background agent:** the message is sent in the background, and the view
+  stays as it is. The reply shows up in the agent's tile. To work in the session itself,
+  the command key then `o` opens it live (`z` comes back).
 - **Claude Code in its own window:** Enter brings that window to the front.
 
 One session is only ever open in one place. If a background agent is already open in

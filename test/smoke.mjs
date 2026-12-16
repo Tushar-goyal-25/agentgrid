@@ -375,5 +375,32 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+{
+  // 8. A message typed in a Claude background agent's tile is sent without leaving the grid.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  const cwd = '/work/blog';
+  const sid = '99999999-2222-3333-4444-555555555555';
+  const got = path.join(dir, 'typed.txt');
+  const listing = JSON.stringify([{ pid: '5151', kind: 'background', id: '99999999', cwd, sessionId: sid, name: 'blog-posts', status: 'idle' }]);
+  const claude = path.join(dir, 'claude');
+  // `claude agents --json` prints the listing; `claude attach` draws a prompt and records what it is sent.
+  fs.writeFileSync(claude, `#!/bin/sh\nif [ "$1" = attach ]; then echo "> ready"; exec cat > '${got}'; fi\necho '${listing}'\n`, { mode: 0o755 });
+  const project = path.join(dir, 'claude-home', 'projects', '-work-blog');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, `${sid}.jsonl`), JSON.stringify({ type: 'user', message: { content: 'write the launch post' } }) + '\n');
+  const env = { CLAUDE_CONFIG_DIR: path.join(dir, 'claude-home'), CODEX_HOME: path.join(dir, 'codex-home'), XDG_CONFIG_HOME: dir };
+  const g = launch(['--claude', claude, '--interval', '500', '--no-codex'], 140, 36, env);
+  await g.until((l) => l.some((x) => x.includes('write the launch post')), 'the background agent has a tile');
+  g.send('make it shorter\r');
+  await g.until((l) => /Sent to blog-posts/.test(l[0]), 'the message is sent');
+  assert.match(fs.readFileSync(got, 'utf8'), /make it shorter/, 'the agent got the message');
+  const screen = await g.until((l) => l.some((x) => x.includes('write the launch post')), 'still the grid, nothing opened live');
+  assert.ok(!screen.some((x) => x.includes('is open live')), 'no live view');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log('smoke: all checks passed');
 process.exit(0);

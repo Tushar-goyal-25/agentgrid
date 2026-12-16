@@ -428,7 +428,69 @@ export class App {
       this.flash(ok ? `Queued for ${name}: Codex takes it next` : `Could not queue it for ${name} (codex queue failed)`, 5000);
       return;
     }
-    await this.openLive(s, text);
+    await this.sendQuietly(s, text);
+  }
+
+  /**
+   * Send a message to a Claude Code background agent without opening it: attach out of
+   * sight, type the message in once it has drawn, press Enter, and let go. The view stays
+   * as it is, and the reply shows up in the agent's tile. Letting go of an attach leaves
+   * the agent running.
+   */
+  async sendQuietly(s, text) {
+    const name = truncate(clean(s.name), 28);
+    const cmd = this.provider.attachCommand?.(s);
+    if (!cmd) return void this.flash(`${name} cannot be sent messages from here`);
+    const other = await attachedElsewhere(s.id);
+    if (this.stopped) return;
+    if (other) {
+      // Typing through a second attach would resize the window it is open in.
+      this.drafts.set(s.id, text);
+      this.schedule();
+      this.flash(`${name} is open in another window: type it there (${this.leader.label} o switches to it)`, 6000);
+      return;
+    }
+    this.sending = (this.sending || 0) + 1;
+    this.flash(`Sending to ${name}…`, 10000);
+    const r = this.layout.rects[this.order.indexOf(s.id)];
+    const size = r ? this.inner(s.id, r) : { w: 100, h: 30 };
+    const pane = new Pane({
+      id: `send:${s.id}`,
+      command: cmd,
+      cols: Math.max(40, size.w),
+      rows: Math.max(10, size.h),
+      onDirty: () => {},
+      onBell: () => {},
+    });
+    const started = Date.now();
+    let seen = pane.version;
+    let quietSince = started;
+    const ok = await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        if (pane.exited) return clearInterval(timer), resolve(false);
+        const now = Date.now();
+        if (pane.version !== seen) {
+          seen = pane.version;
+          quietSince = now;
+        }
+        // Wait for the session to finish drawing, so the message lands in its input.
+        if ((now - started > 1500 && now - quietSince > 700) || now - started > 8000) {
+          clearInterval(timer);
+          // As a paste, so a dropped image's path arrives as an image.
+          pane.write(pane.term.modes.bracketedPasteMode ? `\x1b[200~${text}\x1b[201~` : text);
+          setTimeout(() => {
+            if (!pane.exited) pane.write('\r');
+            setTimeout(() => resolve(!pane.exited), 1200);
+          }, 300);
+        }
+      }, 150);
+    });
+    pane.dispose();
+    this.sending--;
+    if (this.stopped) return;
+    if (!ok) this.drafts.set(s.id, text); // keep it, so nothing typed is lost
+    this.flash(ok ? `Sent to ${name}: its reply shows in the tile` : `Could not reach ${name}: your message is back in its box`, 5000);
+    this.schedule();
   }
 
   /** Bring the terminal window a session runs in to the front. */
@@ -1523,7 +1585,7 @@ export class App {
       ? '  in its own window · Enter jumps to it'
       : how === 'queue'
         ? `  message ${clean(s.name)}…`
-        : `  message ${clean(s.name)}… (opens it live)`;
+        : `  message ${clean(s.name)}…`;
     return { text: style(C.fieldHint, fit(hint, width)) + '\x1b[0m', cursor: -1 };
   }
 
@@ -1545,7 +1607,7 @@ export class App {
       ['', 'click a tile, or its tab in the top bar'],
       ['', `${L} then 1-9 (0 for tile 10) · ${L} then an arrow · ${L} n / p`],
       ['Next agent waiting', `${L} w`],
-      ['Talk to an agent', 'type in its tile\'s box, then Enter (Codex: queued · Claude background: opens it live)'],
+      ['Talk to an agent', 'type in its tile\'s box, then Enter: sent without leaving the view (Codex: queued)'],
       ['', `${L} o  opens a background agent live, or jumps to a session's own window`],
       ['', `${L} z  back to the grid (the agent keeps running)`],
       ['Agent list', `${L} a  every agent: Enter goes to one, space shows or hides it`],
