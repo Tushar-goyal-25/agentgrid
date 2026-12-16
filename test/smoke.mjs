@@ -254,5 +254,44 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   assert.equal(g.exit?.exitCode, 0);
 }
 
+// ── 5. any agent: leader c starts a command in a tile; leader x closes it; quit asks first ──
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  // A stand-in for Codex: says it is ready, then echoes what it is sent.
+  const codex = path.join(dir, 'codex');
+  fs.writeFileSync(codex, '#!/bin/sh\necho "codex stand-in ready"\nexec cat\n', { mode: 0o755 });
+  const g = launch(['--demo', '2', '--demo-instant', '--run', `${codex} --flag`], 160, 44);
+  let lines = await g.until((l) => tiles(l) === 2 && l.some((x) => x.includes('codex stand-in ready')), '--run starts an agent at launch');
+  assert.match(lines[0], /3 codex/, 'the tile is named after the program');
+
+  g.send(`${LEADER}c`);
+  await g.until((l) => /new agent ❯/.test(l[0]), 'the new-agent prompt');
+  g.send(`${codex}\r`);
+  lines = await g.until((l) => /4 codex 2/.test(l[0]), 'a second codex tile, told apart from the first');
+  g.show('two codex tiles beside two demo agents');
+  g.send('ping-from-grid\r');
+  await g.until((l) => l.filter((x) => x.includes('ping-from-grid')).length >= 2, 'typing reaches the new agent');
+
+  // Esc closes the prompt without starting anything.
+  g.send(`${LEADER}c`);
+  await g.until((l) => /new agent ❯/.test(l[0]), 'the prompt again');
+  g.send('\x1b');
+  await sleep(200);
+  lines = await g.until((l) => !/new agent ❯/.test(l[0]), 'Esc cancels');
+  assert.doesNotMatch(lines[0], /5 /, 'nothing was started');
+
+  g.send(`${LEADER}x`);
+  await g.until((l) => !/codex 2/.test(l[0]), 'leader x closes the focused agent started here');
+
+  g.send(`${LEADER}q`);
+  await g.until((l) => /will stop/.test(l[0]), 'quitting warns that started agents will stop');
+  assert.equal(g.exit, null, 'the first q does not quit');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0, 'the second q quits');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log('smoke: all checks passed');
 process.exit(0);

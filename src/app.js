@@ -81,6 +81,7 @@ export class App {
     this.focusId = null;
     this.layout = computeLayout(0, 0, 0, this.view, 0);
     this.fitted = 0; // how many tiles this window took on the last check
+    this.frozenPer = 0; // the count held while overflow windows are open
     this.refitTimer = null;
     this.opened = []; // opened[k]: window k has been asked for since it last emptied
 
@@ -89,6 +90,8 @@ export class App {
     this.emptyPolls = 0;
     this.leaderPending = false;
     this.helpOpen = false;
+    this.promptText = null; // the command being typed for a new agent, while the prompt is open
+    this.quitArmed = 0; // when q was pressed with agents started here still running
     this.flashText = '';
     this.flashUntil = 0;
     this.sel = null;
@@ -221,7 +224,12 @@ export class App {
     if (!this.autoClose && this.page >= this.pages) this.page = this.pages - 1;
     const per = this.perWindow;
     this.fitted = per;
-    const mine = all.slice(this.page * per, (this.page + 1) * per);
+    // Agents started here always keep their tile in this window: a tile that goes away
+    // stops its program. The agents found on their own share out the rest of the room.
+    const own = all.filter((s) => s.launched);
+    const found = all.filter((s) => !s.launched);
+    const share = this.shareFor(per, own.length);
+    const mine = [...found.slice(this.page * share, (this.page + 1) * share), ...own];
     const ids = mine.map((s) => s.id);
     const before = this.order;
 
@@ -253,6 +261,8 @@ export class App {
 
   manageWindows(pages) {
     if (!this.autoWindows) return;
+    if (pages <= 1) this.frozenPer = 0;
+    else if (!this.frozenPer) this.frozenPer = this.perWindow;
     const upto = Math.max(pages, this.opened.length);
     for (let k = 1; k < upto; k++) {
       if (k >= pages) {
@@ -272,8 +282,10 @@ export class App {
       this.flash(`More than ${this.perWindow} here: ${here}`, 8000);
       return;
     }
-    // That window takes this one's count, so the two split the agents the same way.
-    const ok = await openWindow(this.windowArgv(k, this.currentSub, this.perWindow), this.windowCmd);
+    // That window holds none started here, so it takes this window's share of the
+    // found agents: the two then split them the same way.
+    const own = this.all.filter((s) => s.launched).length;
+    const ok = await openWindow(this.windowArgv(k, this.currentSub, this.shareFor(this.perWindow, own)), this.windowCmd);
     if (this.stopped) return;
     if (ok) this.flash(`Opened window ${k + 1} for the rest`, 5000);
     else this.flash(`Could not open window ${k + 1}: ${here}`, 8000);
@@ -285,11 +297,92 @@ export class App {
    * switching views never moves agents to another window.
    */
   get perWindow() {
+    // While other windows hold the overflow, keep the count they were opened with, so a
+    // resize here never shows an agent twice or in no window at all.
+    if (this.frozenPer) return this.frozenPer;
     return this.tiles || capacity(this.W || 80, Math.max(1, (this.H || 24) - TOP), 'grid', this.pip);
   }
 
+  /** Room left for the agents found on their own once those started here have theirs. */
+  shareFor(per, own) {
+    return Math.max(1, per - own);
+  }
+
   get pages() {
-    return Math.max(1, Math.ceil(this.all.length / this.perWindow));
+    const own = this.all.filter((s) => s.launched).length;
+    return Math.max(1, Math.ceil((this.all.length - own) / this.shareFor(this.perWindow, own)));
+  }
+
+  // ───────────────────────────── agents started here ─────────────────────────────
+
+  openPrompt() {
+    if (!this.provider.launch) {
+      this.flash(this.stack.length ? 'New agents start from the agents view: b goes back to it' : 'New agents start from window 1');
+      return;
+    }
+    this.promptText = '';
+    this.schedule();
+  }
+
+  /** Keys typed while the new-agent prompt is open. */
+  promptKey(ev) {
+    if (ev.type === 'leader') {
+      this.promptText = null;
+    } else if (ev.type === 'data') {
+      for (const ch of ev.data.replace(/\x1b\[[0-9;]*[A-Za-z~]/g, '')) {
+        if (ch === '\r' || ch === '\n') {
+          const cmd = this.promptText;
+          this.promptText = null;
+          this.launchAgent(cmd);
+          break;
+        } else if (ch === '\x1b' || ch === '\x03') {
+          this.promptText = null;
+          break;
+        } else if (ch === '\x7f' || ch === '\b') {
+          this.promptText = [...this.promptText].slice(0, -1).join('');
+        } else if (ch === '\x15') {
+          this.promptText = '';
+        } else if (ch >= ' ') {
+          this.promptText += ch;
+        }
+      }
+    }
+    this.schedule();
+  }
+
+  /** Start any terminal program (codex, gemini, aider, a shell) in a tile of its own. */
+  launchAgent(cmd) {
+    const session = this.provider.launch?.(cmd);
+    if (!session) return;
+    this.apply([...this.all, { ...session }], { quiet: true });
+    this.setFocus(session.id);
+    this.flash(`Started ${truncate(clean(session.name), 30)}: it stops when agentgrid quits`, 5000);
+  }
+
+  /** Stop an agent started here and take its tile away. */
+  closeAgent(id) {
+    const s = this.sessions.get(id);
+    if (!s?.launched) {
+      this.flash(s ? 'Only agents started here can be closed: the others keep running on their own' : 'No agent here');
+      return;
+    }
+    this.provider.close(id);
+    this.apply(this.all.filter((x) => x.id !== id), { quiet: true });
+    this.flash(`Closed ${truncate(clean(s.name), 30)}`);
+  }
+
+  get runningHere() {
+    return [...this.panes.entries()].filter(([id, p]) => this.sessions.get(id)?.launched && !p.exited).length;
+  }
+
+  quit() {
+    const n = this.runningHere;
+    if (n && Date.now() - this.quitArmed > 5000) {
+      this.quitArmed = Date.now();
+      this.flash(`${n} agent${n > 1 ? 's' : ''} started here will stop: ${this.leader.label} q again to quit`, 5000);
+      return;
+    }
+    this.stop(0);
   }
 
   /** Take or give back agents when the room for tiles has changed. */
@@ -334,6 +427,12 @@ export class App {
         return;
       }
     }
+    // Showing them here replaces every tile, and an agent started here does not survive
+    // losing its tile: it would stop now and start over on the way back.
+    if (this.all.some((s) => s.launched)) {
+      this.flash(`Close the agents started here (${this.leader.label} x) to show sub-agents in this window`, 6000);
+      return;
+    }
     this.stack.push({
       provider: this.provider,
       label: this.label,
@@ -364,6 +463,7 @@ export class App {
     this.focusId = focusId;
     this.currentSub = currentSub;
     this.tiles = tiles;
+    this.frozenPer = 0;
     this.all = [];
     this.sessions = new Map();
     this.order = [];
@@ -496,6 +596,10 @@ export class App {
         }
         continue;
       }
+      if (this.promptText !== null) {
+        if (ev.type !== 'mouse') this.promptKey(ev);
+        continue;
+      }
       if (ev.type === 'mouse') {
         this.onMouse(ev);
         continue;
@@ -602,6 +706,10 @@ export class App {
         return void this.openSub(this.sessions.get(this.focusId));
       case 'S':
         return void this.openSub(this.sessions.get(this.focusId), true);
+      case 'c':
+        return this.openPrompt();
+      case 'x':
+        return this.closeAgent(this.focusId);
       case 'b':
         return this.back();
       case 'u':
@@ -618,7 +726,7 @@ export class App {
         this.helpOpen = true;
         return this.schedule();
       case 'q':
-        return this.stop(0);
+        return this.quit();
       case 'esc':
         return;
       default:
@@ -802,6 +910,21 @@ export class App {
   topBar() {
     const W = this.W;
     this.topRegions = [];
+    if (this.promptText !== null) {
+      const head = ' ▦ new agent ❯ ';
+      const tail = ' Enter starts · Esc cancels ';
+      const room = Math.max(1, W - strWidth(head) - strWidth(tail) - 1);
+      // Keep the end of a long command in view, where the typing is.
+      let text = this.promptText;
+      while (strWidth(text) > room - 1) text = [...text].slice(1).join('');
+      return (
+        style(C.brand, head) +
+        style(C.focus, fit(`${text}█`, room)) +
+        style(C.bar, ' ') +
+        style(C.barText, fit(tail, Math.max(0, W - strWidth(head) - room - 1))) +
+        '\x1b[0m'
+      );
+    }
     const brandText = ` ▦ agentgrid ${this.label ? `· ${truncate(this.label, Math.max(8, Math.floor(W / 4)))} ` : ''}`;
 
     // Right side, built first so the tabs know how much room is left.
@@ -975,6 +1098,8 @@ export class App {
       ['', 'click a tile, or its tab in the top bar'],
       ['', `${L} then 1-9 (0 for tile 10) · ${L} then an arrow · ${L} n / p`],
       ['Next agent waiting', `${L} w`],
+      ['Start an agent', `${L} c  then any command: codex, gemini, aider, a shell`],
+      ['', `${L} x  closes one you started (they stop when agentgrid quits)`],
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
       ['Full window', `${L} z, or click "full" on a tile ("tiles" brings the rest back)`],
       ['Views', `${L} g  grid      ${L} m  main + side      ${L} space  cycle`],
@@ -985,7 +1110,7 @@ export class App {
       ['Scroll back', `mouse wheel · ${L} u / d`],
       ['Copy', 'drag across text: it is copied when you let go'],
       ['Closed tile', 'Enter reattaches it'],
-      ['Quit', `${L} q  (your agents keep running)`],
+      ['Quit', `${L} q  (Claude Code background agents keep running)`],
       ['', ''],
       ['', 'Every other key goes to the focused agent unchanged.'],
     ];
@@ -1045,6 +1170,8 @@ export class App {
           'Start one and it gets a tile here on its own:',
           'claude --bg "your prompt"    or    /bg inside a session',
           '',
+          `Or ${this.leader.label} c starts any agent here: codex, gemini, aider...`,
+          '',
           `${this.leader.label} q quits.`,
         ];
       this.centred(lines, W, H - TOP, C.message).forEach((s, y) => put(TOP + y, 0, s));
@@ -1056,7 +1183,14 @@ export class App {
         const top = r.y + TOP;
         put(top, r.x, this.paneTitle(i, id, r.w));
         const body = pane.exited
-          ? this.centred([pane.exitText, '', 'Press Enter to reattach.'], r.w, r.h - 1, C.message)
+          ? this.centred(
+              this.sessions.get(id)?.launched
+                ? [pane.exitText, '', 'Press Enter to start it again,', `or ${this.leader.label} x to close the tile.`]
+                : [pane.exitText, '', 'Press Enter to reattach.'],
+              r.w,
+              r.h - 1,
+              C.message,
+            )
           : this.paneRows(id, pane);
         for (let y = 0; y < r.h - 1; y++) put(top + 1 + y, r.x, body[y] ?? `\x1b[0m${' '.repeat(r.w)}`);
         if (id === this.focusId && !pane.exited && !pane.cursorHidden && pane.scrollOffset === 0) {

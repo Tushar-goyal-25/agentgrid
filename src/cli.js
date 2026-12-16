@@ -6,6 +6,7 @@ import { App } from './app.js';
 import { claudeProvider } from './sessions.js';
 import { subagentProvider } from './subagents.js';
 import { demoProvider } from './demo.js';
+import { withLaunched } from './launched.js';
 import { VIEWS } from './layout.js';
 import { parseLeader } from './util.js';
 
@@ -13,7 +14,8 @@ const BIN = fileURLToPath(new URL('../bin/agentgrid.js', import.meta.url));
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 const HELP = `agentgrid ${PKG.version}
-See every Claude Code background agent at once, tiled in one terminal window.
+See every coding agent at once, tiled in one terminal window: Claude Code background
+agents on their own, and any other agent (Codex, Gemini CLI, Aider...) started here.
 
 Usage
   agentgrid [options]
@@ -26,7 +28,10 @@ Options
   --subagents <session-id>    Show one agent's sub-agents (the agents it started)
   --one-window                Never open another window: page through agents instead
   --pip                       Keep one tile empty, for a picture-in-picture video to sit over
-  --window <n>                Show the nth window's agents (window 2 = agents 7-12)
+  --run <command>             Start an agent in a tile of its own, e.g. --run codex.
+                              Repeat for more. These stop when agentgrid quits
+  --no-claude                 Do not look for Claude Code agents: only show --run ones
+  --window <n>                Show the nth window's agents (window 2 = those that overflow window 1)
   --window-cmd <command>      How to open another terminal window. {cmd} is replaced
                               by the command to run in it. Needed for terminals other
                               than Apple Terminal and iTerm2.
@@ -42,10 +47,11 @@ Options
   -v, --version               Show the version
 
 Inside the grid
+  The command key then c starts any agent (codex, gemini, aider, a shell) in a new tile.
   Shift+arrows or a click switches agent. "full" on a tile makes it fill the window.
   The command key (ctrl-\\ unless changed) followed by ? lists every key; followed
   by s it opens the focused agent's sub-agents; followed by q it quits. Quitting
-  only closes the view: your agents keep running.
+  only closes the view: Claude Code background agents keep running.
 `;
 
 function fail(message) {
@@ -63,6 +69,8 @@ export function parseArgs(argv) {
     page: 0,
     oneWindow: false,
     pip: false,
+    run: [],
+    claudeAgents: true,
     autoClose: false,
     windowCmd: undefined,
     cwd: undefined,
@@ -118,6 +126,12 @@ export function parseArgs(argv) {
         break;
       case '--window':
         o.page = number(a, value(), 1, 99) - 1;
+        break;
+      case '--run':
+        o.run.push(value());
+        break;
+      case '--no-claude':
+        o.claudeAgents = false;
         break;
       case '--pip':
         o.pip = true;
@@ -186,6 +200,7 @@ function forwarded(o, demoDir, sub) {
   if (o.demo) args.push('--demo', String(o.demo), '--demo-dir', demoDir);
   else {
     args.push('--claude', o.claude);
+    if (!o.claudeAgents) args.push('--no-claude');
     if (o.cwd) args.push('--cwd', o.cwd);
   }
   return args;
@@ -210,7 +225,17 @@ export function main(argv) {
   } else if (o.subagents) {
     provider = subagentProvider({ sessionId: o.subagents, name: o.label });
   } else {
-    provider = claudeProvider({ claudeBin: o.claude, cwd: o.cwd });
+    provider = o.claudeAgents ? claudeProvider({ claudeBin: o.claude, cwd: o.cwd }) : null;
+  }
+  // Any window of agents (not of one agent's sub-agents) can start agents of its own.
+  if (!o.subagents && o.page === 0) {
+    provider = withLaunched(provider);
+    if (!o.claudeAgents) {
+      provider.empty = ['No agents yet.', '', `${leader.label} then c starts one: codex, gemini, aider, any command.`];
+    }
+    for (const cmd of o.run) provider.launch(cmd);
+  } else if (!provider) {
+    fail('--no-claude leaves this window nothing to show');
   }
   const currentSub = o.subagents ? { id: o.subagents, name: o.label || o.subagents.slice(0, 8) } : null;
 

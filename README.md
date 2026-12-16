@@ -1,11 +1,13 @@
 # agentgrid
 
-See every Claude Code background agent at once, tiled live in one terminal window.
+See every coding agent at once, tiled live in one terminal window: Claude Code, Codex,
+Gemini CLI, Aider, or anything else that runs in a terminal.
 
-Each agent you start with `claude --bg` (or `/bg` inside a session) gets its own tile.
+Each Claude Code agent you start with `claude --bg` (or `/bg` inside a session) gets its
+own tile on its own. Any other agent you start from agentgrid gets one too.
 You can type into any of them, switch between them with Shift+arrows or a click, and
-open the sub-agents an agent has started. Quitting agentgrid only closes the view.
-Your agents keep running.
+open the sub-agents an agent has started. Quitting agentgrid closes the view; Claude
+Code's background agents keep running.
 
 ## Install
 
@@ -13,13 +15,15 @@ Your agents keep running.
 npm install -g agentgrid
 ```
 
-Needs Node 20 or later, macOS or Linux, and Claude Code with `claude agents`.
+Needs Node 20 or later and macOS or Linux. Claude Code (with `claude agents`) is
+needed only to see its background agents.
 
 ## Try it without Claude Code
 
 ```sh
 agentgrid --demo        # four stand-in agents
-agentgrid --demo 8      # eight, so a second window opens
+agentgrid --demo 8      # eight, all in one window
+agentgrid --demo 8 --tiles 6   # six here, the rest in a second window
 ```
 
 ## Use
@@ -36,6 +40,21 @@ another tile would be too small to read (under 30 columns by 6 rows) does agentg
 another window for the rest, in Apple Terminal and iTerm2. For other terminals, tell it
 how with `--window-cmd`, or use `--one-window` and page with the keys. To cap the tiles
 in a window yourself, pass `--tiles <n>`.
+
+### Codex and other agents
+
+Press the command key then `c` and type any command: `codex`, `codex resume --last`,
+`gemini`, `aider`, even a plain shell. It starts in a new tile right away. Or start them
+with the grid:
+
+```sh
+agentgrid --run codex --run "gemini"     # beside your Claude Code agents
+agentgrid --no-claude --run codex        # only the agents you list
+```
+
+The command key then `x` closes one you started. These agents run inside agentgrid, so
+they stop when it quits (it asks first). Claude Code's background agents are separate
+and keep running after you quit.
 
 ### Blank tile for a video
 
@@ -58,13 +77,15 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `w` | Next agent waiting for you |
 | `z` | One agent fills the window, again to go back |
 | `g` / `m` / space | Grid view / main + side view / cycle views |
+| `c` | Start any agent in a new tile |
+| `x` | Close an agent you started here |
 | `e` | Blank tile on or off |
 | `s` / `S` | Focused agent's sub-agents, in another window / in this one |
 | `b` | Back from sub-agents |
 | `]` / `[` | Next / previous window of agents |
 | `u` / `d` | Scroll back / forward |
 | `?` | All keys |
-| `q` | Quit (agents keep running) |
+| `q` | Quit (Claude Code background agents keep running) |
 
 Shift+arrows switch agent without the command key. Drag across text to copy it. Every
 other key goes to the focused agent unchanged.
