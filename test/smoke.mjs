@@ -139,11 +139,28 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   assert.equal(g.exit?.exitCode, 0, 'quits cleanly');
 }
 
-// ── 2. more than six agents: six tiles here, the rest asked for in another window ──
+// ── 2a. by default every new agent gets a tile in the same window ──
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
   const log = path.join(dir, 'opened.txt');
   const g = launch(['--demo', '8', '--demo-instant', '--window-cmd', `echo {cmd} >> ${log}; true`], 180, 50);
+  const lines = await g.until((l) => tiles(l) === 8, 'eight tiles in one window');
+  g.show('eight agents, auto tiles');
+  assert.doesNotMatch(lines[0], /window 1\//, 'no second window of agents');
+  await sleep(2500);
+  assert.ok(!fs.existsSync(log), 'no other window is asked for');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── 2b. with --tiles 6: six tiles here, the rest asked for in another window ──
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  const log = path.join(dir, 'opened.txt');
+  const g = launch(['--demo', '8', '--demo-instant', '--tiles', '6', '--window-cmd', `echo {cmd} >> ${log}; true`], 180, 50);
   let lines = await g.until((l) => tiles(l) === 6 && /window 1\/2/.test(l[0]), 'six tiles and a second window');
   g.show('eight agents, window 1');
   assert.equal(tiles(lines), 6, 'never more than six tiles in a window');
@@ -154,6 +171,7 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   assert.equal(opened.length, 1, 'the second window is asked for once, not on every check');
   assert.match(opened[0], /--window 2 /);
   assert.match(opened[0], /--auto-close/);
+  assert.match(opened[0], /--tiles 6/, 'the second window splits the agents the same way');
 
   // The same agents can be paged to in this window.
   g.send(`${LEADER}]`);
@@ -208,6 +226,32 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   while (!g.exit && Date.now() < end) await sleep(50);
   assert.equal(g.exit?.exitCode, 0);
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── 4. --pip keeps the bottom-right tile empty for a floating video; leader e toggles it ──
+{
+  const g = launch(['--demo', '3', '--demo-instant', '--pip'], 150, 44);
+  // The bottom-right quarter of the screen: rows below the middle, columns right of it.
+  const corner = (l) => l.slice(24, 43).map((x) => x.slice(80));
+  let lines = await g.until((l) => tiles(l) === 3, 'three tiles beside a blank one');
+  g.show('--pip with three agents');
+  assert.ok(corner(lines).every((x) => x.trim() === ''), 'the bottom-right tile is empty');
+
+  // Shift+Right then Shift+Down from tile 1 never lands in the blank tile.
+  g.send('\x1b[1;2C\x1b[1;2B');
+  g.send('delta');
+  lines = await g.until((l) => l.some((x) => x.includes('❯ delta')), 'typing after moving focus');
+  assert.ok(corner(lines).every((x) => !x.includes('delta')), 'focus stayed on agent tiles');
+  g.send('\x15');
+
+  g.send(`${LEADER}e`);
+  lines = await g.until((l) => corner(l).some((x) => x.trim() !== ''), 'an agent fills the corner once it is off');
+  g.send(`${LEADER}e`);
+  await g.until((l) => corner(l).every((x) => x.trim() === ''), 'the corner is empty again');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0);
 }
 
 console.log('smoke: all checks passed');

@@ -2,7 +2,7 @@
 
 import { StringDecoder } from 'node:string_decoder';
 import { Pane } from './pane.js';
-import { computeLayout, neighbor, VIEWS } from './layout.js';
+import { capacity, computeLayout, neighbor, VIEWS } from './layout.js';
 import { InputParser, takeKey } from './input.js';
 import { renderBufferRow } from './render.js';
 import { statusOf } from './sessions.js';
@@ -38,8 +38,8 @@ export class App {
    * @param {object} o
    * @param {{ list: () => Promise<object[]>, command: (s: object) => object, dispose?: () => void }} o.provider
    * @param {{ char: string, label: string }} o.leader
-   * @param {number} o.tiles          most agent tiles in one window
-   * @param {number} o.subTiles       most sub-agent tiles in one window
+   * @param {number} o.tiles          most agent tiles in one window; 0 fits as many as stay readable
+   * @param {number} o.subTiles       the same, for sub-agent tiles
    * @param {number} o.page           which window this is, from 0
    * @param {boolean} o.autoWindows   open further windows when agents overflow
    * @param {boolean} o.autoClose     quit once this window has had no agents for a while
@@ -66,6 +66,7 @@ export class App {
     this.windowCmd = o.windowCmd;
     this.interval = o.interval;
     this.mouse = o.mouse;
+    this.pip = Boolean(o.pip); // keep one tile empty, for a floating video to sit over
     this.truecolor = o.truecolor;
     this.stdin = o.stdin || process.stdin;
     this.stdout = o.stdout || process.stdout;
@@ -79,6 +80,8 @@ export class App {
     this.panes = new Map(); // id -> Pane
     this.focusId = null;
     this.layout = computeLayout(0, 0, 0, this.view, 0);
+    this.fitted = 0; // how many tiles this window took on the last check
+    this.refitTimer = null;
     this.opened = []; // opened[k]: window k has been asked for since it last emptied
 
     this.loaded = false;
@@ -130,6 +133,10 @@ export class App {
       this.prev = [];
       this.stdout.write('\x1b[0m\x1b[2J');
       this.relayout();
+      // Dragging a window's edge sends many sizes: only once it settles may agents
+      // move to or from another window.
+      clearTimeout(this.refitTimer);
+      this.refitTimer = setTimeout(() => this.refit(), 400);
     };
     this.onEnd = () => this.stop(0);
     this.stdin.on('data', this.onData);
@@ -154,6 +161,7 @@ export class App {
     for (const t of this.timers) clearInterval(t);
     clearTimeout(this.drawTimer);
     clearTimeout(this.flushTimer);
+    clearTimeout(this.refitTimer);
     this.stdin.off('data', this.onData);
     this.stdin.off('end', this.onEnd);
     this.stdout.off('resize', this.onResize);
@@ -211,7 +219,9 @@ export class App {
     // If the agents this window was paging through have gone, fall back to the last
     // window that still has some. (A window opened for the overflow closes instead.)
     if (!this.autoClose && this.page >= this.pages) this.page = this.pages - 1;
-    const mine = all.slice(this.page * this.tiles, (this.page + 1) * this.tiles);
+    const per = this.perWindow;
+    this.fitted = per;
+    const mine = all.slice(this.page * per, (this.page + 1) * per);
     const ids = mine.map((s) => s.id);
     const before = this.order;
 
@@ -259,17 +269,37 @@ export class App {
   async openPage(k) {
     const here = `${this.leader.label} ] shows them here`;
     if (!canOpenWindows(this.windowCmd)) {
-      this.flash(`More than ${this.tiles} here: ${here}`, 8000);
+      this.flash(`More than ${this.perWindow} here: ${here}`, 8000);
       return;
     }
-    const ok = await openWindow(this.windowArgv(k, this.currentSub), this.windowCmd);
+    // That window takes this one's count, so the two split the agents the same way.
+    const ok = await openWindow(this.windowArgv(k, this.currentSub, this.perWindow), this.windowCmd);
     if (this.stopped) return;
     if (ok) this.flash(`Opened window ${k + 1} for the rest`, 5000);
     else this.flash(`Could not open window ${k + 1}: ${here}`, 8000);
   }
 
+  /**
+   * How many tiles this window takes: the fixed limit when one was set, otherwise every
+   * agent while their tiles stay readable. Counted for the grid in every view, so
+   * switching views never moves agents to another window.
+   */
+  get perWindow() {
+    return this.tiles || capacity(this.W || 80, Math.max(1, (this.H || 24) - TOP), 'grid', this.pip);
+  }
+
   get pages() {
-    return Math.max(1, Math.ceil(this.all.length / this.tiles));
+    return Math.max(1, Math.ceil(this.all.length / this.perWindow));
+  }
+
+  /** Take or give back agents when the room for tiles has changed. */
+  refit() {
+    if (this.stopped) return;
+    if (this.loaded && this.perWindow !== this.fitted) {
+      this.apply(this.all, { quiet: true });
+      this.manageWindows(this.pages);
+    }
+    this.relayout();
   }
 
   setPage(page) {
@@ -360,7 +390,7 @@ export class App {
 
   relayout() {
     const areaH = Math.max(0, this.H - TOP);
-    this.layout = computeLayout(this.order.length, this.W, areaH, this.view, this.focusIndex());
+    this.layout = computeLayout(this.order.length, this.W, areaH, this.view, this.focusIndex(), this.pip);
     this.order.forEach((id, i) => {
       const r = this.layout.rects[i];
       const cols = r.w;
@@ -408,6 +438,15 @@ export class App {
     }
     const to = neighbor(this.layout, this.focusIndex(), dir);
     if (to >= 0) this.setFocus(this.order[to]);
+  }
+
+  togglePip() {
+    this.pip = !this.pip;
+    this.refit();
+    if (!this.pip) this.flash('Blank tile off');
+    else if (this.view === 'single') this.flash('Blank tile on: it shows in the grid and main views');
+    else if (!this.layout.blank) this.flash('Blank tile on, once there is room: the agents need this space');
+    else this.flash('Blank tile on: put your picture-in-picture video over it');
   }
 
   nextWaiting() {
@@ -544,6 +583,8 @@ export class App {
         return this.cycle(-1);
       case 'w':
         return this.nextWaiting();
+      case 'e':
+        return this.togglePip();
       case 'z':
       case 'enter':
         return this.toggleZoom();
@@ -842,7 +883,7 @@ export class App {
 
     // Two things to click: the tile's sub-agents, and making it fill the window.
     const single = this.view === 'single';
-    let zoom = this.order.length > 1 ? (single ? ' tiles ' : ' full ') : '';
+    let zoom = this.order.length > 1 || (this.layout.blank && !single) ? (single ? ' tiles ' : ' full ') : '';
     const subs = s.sub || 0;
     let sub = subs ? ` ${subs} sub-agent${subs === 1 ? '' : 's'} ` : s.subRecent ? ' sub-agents ' : '';
 
@@ -934,6 +975,7 @@ export class App {
       ['', 'click a tile, or its tab in the top bar'],
       ['', `${L} then 1-9 (0 for tile 10) · ${L} then an arrow · ${L} n / p`],
       ['Next agent waiting', `${L} w`],
+      ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
       ['Full window', `${L} z, or click "full" on a tile ("tiles" brings the rest back)`],
       ['Views', `${L} g  grid      ${L} m  main + side      ${L} space  cycle`],
       ['Sub-agents', `${L} s  the focused agent's sub-agents, in another window`],
@@ -1022,6 +1064,8 @@ export class App {
           if (buf.cursorY < r.h - 1) cursor = { x: r.x + Math.min(buf.cursorX, r.w - 1), y: top + 1 + buf.cursorY };
         }
       }
+      const b = this.layout.blank;
+      if (b) for (let y = 0; y < b.h; y++) put(b.y + TOP + y, b.x, `\x1b[0m${' '.repeat(b.w)}`);
       for (const d of this.layout.dividers) {
         for (let y = 0; y < d.h; y++) put(d.y + TOP + y, d.x, style(C.divider, '│') + '\x1b[0m');
       }

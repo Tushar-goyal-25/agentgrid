@@ -42,9 +42,44 @@ export function gridColumns(n, W, H) {
  * @param {number} H       area height
  * @param {'grid'|'main'|'single'} view
  * @param {number} focus   index of the focused pane
- * @returns {{ rects: ({x:number,y:number,w:number,h:number})[], visible: number[], dividers: {x:number,y:number,h:number}[] }}
+ * @param {boolean} [blank] keep one more tile, the last slot, empty: room for a floating
+ *   video (picture in picture) to sit over without hiding an agent
+ * @returns {{ rects: ({x:number,y:number,w:number,h:number})[], visible: number[],
+ *             dividers: {x:number,y:number,h:number}[], blank: {x:number,y:number,w:number,h:number}|null }}
  */
-export function computeLayout(n, W, H, view, focus) {
+export function computeLayout(n, W, H, view, focus, blank = false) {
+  if (blank && n > 0 && view !== 'single') {
+    // Lay out one extra tile, then take it back out: it gets a slot like any agent,
+    // but is never shown as one, focused or moved to.
+    const layout = place(n + 1, W, H, view, Math.min(Math.max(focus, 0), n - 1), true);
+    const rect = layout.rects.pop();
+    // Only when every agent keeps room to show some of its work; otherwise the agents
+    // need the space more than the video does.
+    if (rect && layout.rects.every((r) => r.h >= MIN_ROWS)) {
+      return { ...layout, visible: layout.visible.filter((i) => i < n), blank: rect };
+    }
+  }
+  return { ...place(n, W, H, view, focus, false), blank: null };
+}
+
+// A tile shorter than this (title bar included) shows too little of its agent.
+const MIN_ROWS = 4;
+
+/**
+ * How many tiles go in each grid row. When the last tile is the blank one it never
+ * gets a row to itself: stretched to the full width it would waste a whole row.
+ */
+function rowSizes(n, cols, lastIsBlank) {
+  const sizes = [];
+  for (let left = n; left > 0; left -= cols) sizes.push(Math.min(cols, left));
+  if (lastIsBlank && sizes.length > 1 && sizes[sizes.length - 1] === 1) {
+    sizes.pop();
+    sizes[sizes.length - 1]++;
+  }
+  return sizes;
+}
+
+function place(n, W, H, view, focus, lastIsBlank) {
   const rects = [];
   const dividers = [];
   if (n === 0 || W < 1 || H < 1) return { rects, visible: [], dividers };
@@ -72,13 +107,11 @@ export function computeLayout(n, W, H, view, focus) {
     return { rects, visible: [f, ...others].sort((a, b) => a - b), dividers };
   }
 
-  const cols = gridColumns(n, W, H);
-  const rowCount = Math.ceil(n / cols);
-  const heights = split(H, rowCount);
-  let i = 0;
+  const sizes = rowSizes(n, gridColumns(n, W, H), lastIsBlank);
+  const heights = split(H, sizes.length);
   let y = 0;
-  for (let r = 0; r < rowCount; r++) {
-    const inRow = Math.min(cols, n - i);
+  for (let r = 0; r < sizes.length; r++) {
+    const inRow = sizes[r];
     const widths = split(W - (inRow - 1), inRow);
     let x = 0;
     for (let k = 0; k < inRow; k++) {
@@ -88,7 +121,6 @@ export function computeLayout(n, W, H, view, focus) {
         dividers.push({ x, y, h: heights[r] });
         x += 1;
       }
-      i++;
     }
     y += heights[r];
   }
@@ -128,4 +160,24 @@ export function neighbor(layout, from, dir) {
     }
   }
   return best;
+}
+
+// Below this a tile shows too little of its agent to be worth having in the window.
+const READABLE_W = 30;
+const READABLE_H = 6;
+
+/**
+ * How many agents fit in a W x H area while every tile stays readable: the number of
+ * tiles a window takes when no fixed limit is set. Always at least one. The one-agent
+ * view pages through the same agents as the grid, so it counts like the grid.
+ */
+export function capacity(W, H, view, blank = false, most = 64) {
+  const v = view === 'single' ? 'grid' : view;
+  let fits = 1;
+  for (let n = 2; n <= most; n++) {
+    const { rects } = computeLayout(n, W, H, v, 0, blank);
+    if (rects.some((r) => r.w < READABLE_W || r.h < READABLE_H)) break;
+    fits = n;
+  }
+  return fits;
 }

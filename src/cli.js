@@ -20,10 +20,12 @@ Usage
 
 Options
   --view <grid|main|single>   Starting view (default: grid)
-  --tiles <n>                 Most agent tiles in one window, 1-10 (default: 6)
-  --sub-tiles <n>             Most sub-agent tiles in one window, 1-10 (default: 10)
+  --tiles <n|auto>            Most agent tiles in one window, 1-64. The default, auto,
+                              gives every new agent a tile while they stay readable
+  --sub-tiles <n|auto>        The same for sub-agent tiles (default: auto)
   --subagents <session-id>    Show one agent's sub-agents (the agents it started)
   --one-window                Never open another window: page through agents instead
+  --pip                       Keep one tile empty, for a picture-in-picture video to sit over
   --window <n>                Show the nth window's agents (window 2 = agents 7-12)
   --window-cmd <command>      How to open another terminal window. {cmd} is replaced
                               by the command to run in it. Needed for terminals other
@@ -54,12 +56,13 @@ function fail(message) {
 export function parseArgs(argv) {
   const o = {
     view: 'grid',
-    tiles: 6,
-    subTiles: 10,
+    tiles: 0, // 0: as many as fit
+    subTiles: 0,
     subagents: undefined,
     label: undefined,
     page: 0,
     oneWindow: false,
+    pip: false,
     autoClose: false,
     windowCmd: undefined,
     cwd: undefined,
@@ -78,6 +81,7 @@ export function parseArgs(argv) {
     if (!Number.isInteger(n) || n < min || n > max) fail(`${flag} needs a whole number from ${min} to ${max}`);
     return n;
   };
+  const tileCount = (flag, v) => (v === 'auto' ? 0 : number(flag, v, 1, 64));
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -100,10 +104,10 @@ export function parseArgs(argv) {
         if (!VIEWS.includes(o.view)) fail(`--view must be one of ${VIEWS.join(', ')}`);
         break;
       case '--tiles':
-        o.tiles = number(a, value(), 1, 10);
+        o.tiles = tileCount(a, value());
         break;
       case '--sub-tiles':
-        o.subTiles = number(a, value(), 1, 10);
+        o.subTiles = tileCount(a, value());
         break;
       case '--subagents':
         o.subagents = value();
@@ -114,6 +118,9 @@ export function parseArgs(argv) {
         break;
       case '--window':
         o.page = number(a, value(), 1, 99) - 1;
+        break;
+      case '--pip':
+        o.pip = true;
         break;
       case '--one-window':
         o.oneWindow = true;
@@ -168,7 +175,8 @@ export function parseArgs(argv) {
  * @param sub { id, name } when that window is to show one agent's sub-agents
  */
 function forwarded(o, demoDir, sub) {
-  const args = ['--view', o.view, '--tiles', String(o.tiles), '--sub-tiles', String(o.subTiles)];
+  const count = (n) => (n ? String(n) : 'auto');
+  const args = ['--view', o.view, '--tiles', count(o.tiles), '--sub-tiles', count(o.subTiles)];
   args.push('--leader', o.leader, '--interval', String(o.interval));
   if (sub) args.push('--subagents', sub.id, '--label', sub.name);
   if (o.windowCmd) args.push('--window-cmd', o.windowCmd);
@@ -221,14 +229,18 @@ export function main(argv) {
     windowCmd: o.windowCmd,
     // Page 0 is a window of its own (an agent's sub-agents); later pages are the
     // overflow of this one and close themselves when they empty.
-    windowArgv: (page, sub) => [
+    // An overflow window is told how many tiles this one took, so the two split the
+    // agents the same way whatever size it opens at.
+    windowArgv: (page, sub, per) => [
       process.execPath,
       BIN,
       ...(page > 0 ? ['--window', String(page + 1), '--auto-close', '--one-window'] : []),
       ...forwarded(o, demoDir, sub),
+      ...(page > 0 && per ? [sub ? '--sub-tiles' : '--tiles', String(per)] : []),
     ],
     interval: o.interval,
     mouse: o.mouse,
+    pip: o.pip,
     shiftArrows: o.shiftArrows,
     truecolor: o.colors ? o.colors === 'truecolor' : /truecolor|24bit/i.test(process.env.COLORTERM || ''),
   });
