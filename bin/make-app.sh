@@ -33,6 +33,9 @@ process.env.AGENTGRID_NODE ||= '$NODE';
 process.env.PATH = '$(dirname "$NODE")' + ':/opt/homebrew/bin:/usr/local/bin:' + (process.env.PATH || '/usr/bin:/bin');
 await import('$REPO/desktop/main.mjs');
 JS
+# Copies keep Electron's 1980 date, which Spotlight can pass over.
+touch "$APP" "$APP/Contents" "$PL"
 codesign --force --deep -s - "$APP" >/dev/null 2>&1
-echo "Made $APP. Open it from Spotlight (⌘ space, then agentgrid), or drag it to the Dock."
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
+echo "Made $APP. Open it with:  open \"$APP\"   then right-click its Dock icon, Options, Keep in Dock."
 echo "The first notification asks whether agentgrid may send them: allow it."
