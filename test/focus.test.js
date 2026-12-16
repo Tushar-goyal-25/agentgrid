@@ -36,3 +36,17 @@ test('the window to bring forward is found by walking up from the process showin
   assert.deepEqual(ttysUp(table, 50000), [], 'a process with no terminal has no window');
   assert.deepEqual(ttysUp(table, 99999), []);
 });
+
+test('attachedOutside: sessions attached by other windows, not by agentgrid itself', async () => {
+  const { attachedOutside } = await import('../src/focus.js');
+  const ps = [
+    '  100     1 node bin/agentgrid.js',
+    '  101   100 claude attach aaaa1111',
+    '  102   101 /bin/sh -c something',
+    '  200     1 -zsh',
+    '  201   200 claude attach bbbb2222',
+    '  202   200 vim claude attach cccc3333',
+  ].join('\n');
+  assert.deepEqual([...attachedOutside(ps, 100)], ['bbbb2222']);
+  assert.deepEqual([...attachedOutside(ps, 999)].sort(), ['aaaa1111', 'bbbb2222']);
+});

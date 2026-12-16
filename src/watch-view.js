@@ -113,7 +113,9 @@ function heading() {
   } else {
     const app = kind === 'codex' ? 'Codex' : 'Claude Code';
     const how =
-      where === 'background'
+      where === 'elsewhere'
+        ? `${app} · open in another window, so shown read-only here · close it there and this tile becomes the session`
+        : where === 'background'
         ? `${app} background agent · type below to talk to it`
         : kind === 'codex'
           ? `${app} · type below to queue a message`

@@ -320,8 +320,14 @@ export class App {
     const before = this.order;
 
     this.sessions = new Map(mine.map((s) => [s.id, s]));
+    let remade = false;
     for (const [id, pane] of this.panes) {
-      if (!this.sessions.has(id)) {
+      // A session that went from its own terminal to a followed conversation, or back
+      // (it was opened, or closed, in another window): its tile starts again the new way.
+      const s = this.sessions.get(id);
+      const swapped = s && !s.launched && pane.watchMode !== undefined && pane.watchMode !== Boolean(s.watch);
+      if (!s || swapped) {
+        if (swapped) remade = true;
         pane.dispose();
         this.panes.delete(id);
         this.rowCache.delete(id);
@@ -342,7 +348,7 @@ export class App {
       this.focusId = ids.length ? ids[Math.min(Math.max(was, 0), ids.length - 1)] : null;
     }
     this.order = ids;
-    if (changed) this.relayout();
+    if (changed || remade) this.relayout();
   }
 
   manageWindows(pages) {
@@ -922,14 +928,17 @@ export class App {
       } else {
         this.panes.set(
           id,
-          new Pane({
-            id,
-            command: this.provider.command(this.sessions.get(id)),
-            cols,
-            rows,
-            onDirty: () => this.schedule(),
-            onBell: () => this.bell(),
-          }),
+          Object.assign(
+            new Pane({
+              id,
+              command: this.provider.command(this.sessions.get(id)),
+              cols,
+              rows,
+              onDirty: () => this.schedule(),
+              onBell: () => this.bell(),
+            }),
+            { watchMode: Boolean(this.sessions.get(id)?.watch) },
+          ),
         );
       }
     });
@@ -1135,6 +1144,11 @@ export class App {
     const s = this.sessions.get(this.focusId);
     if (s?.watch) return this.typeInBox(s, data);
     if (data === '\r' && this.isAgentView(s) && this.agentViewEnter(pane)) return;
+    // In a Claude session, ← on an empty input line leaves it for the agent list, in this
+    // tile. Here it moves to the tile on the left instead, so a tile never changes session.
+    if ((data === '\x1b[D' || data === '\x1bOD') && s?.kind === 'background' && !s.launched && this.promptEmpty(pane)) {
+      return this.focusDir('left');
+    }
     if (pane.scrollOffset) {
       pane.scrollOffset = 0;
       pane.version++;
@@ -1561,6 +1575,17 @@ export class App {
     this.goTo(match.id);
     this.flash(`${truncate(clean(match.name), 28)}: the agent view stays in its tile`, 4000);
     return true;
+  }
+
+  /** True when a Claude session's input line (`❯` between two rules) has nothing typed. */
+  promptEmpty(pane) {
+    const b = pane.term.buffer.active;
+    const rows = [];
+    for (let y = 0; y < pane.term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
+    for (let y = rows.length - 1; y > 0; y--) {
+      if (/^\s*❯/.test(rows[y]) && /^\s*─{6,}/.test(rows[y - 1])) return rows[y].replace(/^\s*❯/, '').trim() === '';
+    }
+    return false;
   }
 
   /** A session's own colour: the first one not already taken by a session on screen. */

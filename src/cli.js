@@ -36,6 +36,8 @@ Options
   --run <command>             Start an agent in a tile of its own, e.g. --run codex.
                               Repeat for more. These stop when agentgrid quits
   --no-claude                 Do not show Claude Code sessions
+  --transcripts               Show background agents read-only, as a followed
+                              conversation with a message box, not the live session
   --no-codex                  Do not show Codex sessions
   --no-bg                     Do not show Claude Code background agents
   --window <n>                Show the nth window's agents (window 2 = those that overflow window 1)
@@ -140,6 +142,9 @@ export function parseArgs(argv) {
       case '--run':
         o.run.push(value());
         break;
+      case '--transcripts':
+        o.transcripts = true;
+        break;
       case '--no-claude':
         o.claudeAgents = false;
         break;
@@ -220,6 +225,7 @@ function forwarded(o, demoDir, sub) {
     if (!o.codex) args.push('--no-codex');
     if (!o.bg) args.push('--no-bg');
     if (o.cwd) args.push('--cwd', o.cwd);
+    if (o.transcripts) args.push('--transcripts');
   }
   return args;
 }
@@ -266,7 +272,7 @@ export function main(argv) {
     provider = subagentProvider({ sessionId: o.subagents, name: o.label });
   } else {
     const sources = [];
-    if (o.claudeAgents) sources.push(claudeProvider({ claudeBin: o.claude, cwd: o.cwd, background: o.bg }));
+    if (o.claudeAgents) sources.push(claudeProvider({ claudeBin: o.claude, cwd: o.cwd, background: o.bg, terminals: !o.transcripts }));
     if (o.codex) sources.push(codexProvider({ cwd: o.cwd }));
     provider = sources.length ? mergeProviders(sources) : null;
   }

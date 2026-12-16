@@ -46,18 +46,22 @@ in a window yourself, pass `--tiles <n>`.
 
 ### How tiles show agents
 
-Every tile draws its agent from the agent's own transcript, wrapped to fit the tile:
-every prompt, reply and tool call as it happens. Nothing is attached, so a tile never
-resizes or scrambles the session in any other window, including other agentgrid
-windows. A Codex session counts as open while it has written something in the last 15
-minutes.
+A Claude Code background agent's tile is the session itself: the same live screen you
+would get in its own terminal window, drawn by Claude at the tile's size. Type in it as
+you would there. On an empty input line, ← moves to the tile on the left (in Claude it
+would leave for the agent list, and the tile would change session).
 
-Each tile has a message box along its bottom edge. Type there and press Enter:
+If that session is already open in another window, two screens on one session scramble
+each other, so the tile instead follows the conversation read-only and says where it is
+open. Close it there and the tile becomes the live session. `--transcripts` shows every
+background agent this read-only way, with a message box to send from.
 
-- **Codex:** the message is queued (`codex queue`) and Codex takes it next.
-- **Claude Code background agent:** the message is sent in the background, and the view
-  stays as it is. The reply shows up in the agent's tile. To work in the session itself,
-  the command key then `o` opens it live (`z` comes back).
+Sessions that can't be opened from here are followed from their transcript, every
+prompt, reply and tool call as it happens:
+
+- **Codex:** type in the tile's box and press Enter; the message is queued
+  (`codex queue`) and Codex takes it next. A Codex session counts as open while it has
+  written something in the last 15 minutes.
 - **Claude Code in its own window:** Enter brings that window to the front.
 
 One session is only ever open in one place. If a background agent is already open in

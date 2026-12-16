@@ -1,5 +1,6 @@
 // Where the list of agents comes from: Claude Code's own `claude agents --json`.
 
+import { sessionsOpenElsewhere } from './focus.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,7 +87,7 @@ export function findTranscript(sessionId, cwd, root = configDir()) {
  * window showing it, and whichever is a different size comes out scrambled. A
  * background agent can still be opened live (`attachCommand`) to talk to it.
  */
-export function claudeProvider({ claudeBin = 'claude', cwd, background = true, interactive = true } = {}) {
+export function claudeProvider({ claudeBin = 'claude', cwd, background = true, interactive = true, terminals = true } = {}) {
   return {
     /** @returns {Promise<Session[]>} */
     list() {
@@ -126,12 +127,25 @@ export function claudeProvider({ claudeBin = 'claude', cwd, background = true, i
             if (seen) seen.copies++;
             else byId.set(s.id, { ...s, copies: 1 });
           }
-          resolve(sortSessions([...byId.values()]));
+          // A background agent's tile is the session itself, a real terminal, unless it is
+          // open in another window: two screens on one session scramble each other, so
+          // then the tile follows its conversation instead and says where it is open.
+          const finish = (elsewhere) => {
+            for (const s of byId.values()) {
+              if (s.kind !== 'background' || !terminals) continue;
+              s.elsewhere = elsewhere.has(s.id);
+              s.watch = s.elsewhere;
+            }
+            resolve(sortSessions([...byId.values()]));
+          };
+          if (!terminals || ![...byId.values()].some((s) => s.kind === 'background')) return finish(new Set());
+          sessionsOpenElsewhere().then(finish, () => finish(new Set()));
         });
       });
     },
     command(session) {
-      const where = session.kind === 'background' ? 'background' : 'window';
+      if (session.kind === 'background' && !session.watch) return { file: claudeBin, args: ['attach', session.id] };
+      const where = session.kind === 'background' ? (session.elsewhere ? 'elsewhere' : 'background') : 'window';
       return {
         file: process.execPath,
         args: [VIEWER, 'claude', findTranscript(session.sessionId || session.id, session.cwd), session.name, where],

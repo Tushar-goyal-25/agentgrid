@@ -376,7 +376,7 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
 }
 
 {
-  // 8. A message typed in a Claude background agent's tile is sent without leaving the grid.
+  // 8. A Claude background agent's tile is the session itself: typing goes straight into it.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
   const cwd = '/work/blog';
   const sid = '99999999-2222-3333-4444-555555555555';
@@ -390,12 +390,13 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   fs.writeFileSync(path.join(project, `${sid}.jsonl`), JSON.stringify({ type: 'user', message: { content: 'write the launch post' } }) + '\n');
   const env = { CLAUDE_CONFIG_DIR: path.join(dir, 'claude-home'), CODEX_HOME: path.join(dir, 'codex-home'), XDG_CONFIG_HOME: dir };
   const g = launch(['--claude', claude, '--interval', '500', '--no-codex'], 140, 36, env);
-  await g.until((l) => l.some((x) => x.includes('write the launch post')), 'the background agent has a tile');
+  await g.until((l) => l.some((x) => x.includes('> ready')), 'the background agent has a tile running the session');
   g.send('make it shorter\r');
-  await g.until((l) => /Sent to blog-posts/.test(l[0]), 'the message is sent');
-  assert.match(fs.readFileSync(got, 'utf8'), /make it shorter/, 'the agent got the message');
-  const screen = await g.until((l) => l.some((x) => x.includes('write the launch post')), 'still the grid, nothing opened live');
-  assert.ok(!screen.some((x) => x.includes('is open live')), 'no live view');
+  const deadline = Date.now() + 5000;
+  while (!/make it shorter/.test(fs.existsSync(got) ? fs.readFileSync(got, 'utf8') : '') && Date.now() < deadline) await sleep(100);
+  assert.match(fs.readFileSync(got, 'utf8'), /make it shorter/, 'the session got what was typed');
+  const screen = await g.until((l) => l.some((x) => x.includes('> ready')), 'the tile is the session itself');
+  assert.ok(!screen.some((x) => /is open live|Sent to/.test(x)), 'no live view, no "sent" message');
   g.send(`${LEADER}q`);
   const end = Date.now() + 3000;
   while (!g.exit && Date.now() < end) await sleep(50);

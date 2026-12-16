@@ -122,3 +122,44 @@ export async function focusTty(tty) {
   }
   return false;
 }
+
+/**
+ * The background sessions open in some other window: `claude attach <id>` processes
+ * that are not agentgrid's own (not run by the process `rootPid`, or anything under it).
+ * From `ps -axo pid=,ppid=,command=`.
+ * @returns {Set<string>} session ids
+ */
+export function attachedOutside(psText, rootPid) {
+  const procs = new Map();
+  for (const line of String(psText).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), cmd: m[3] });
+  }
+  const mine = (pid) => {
+    let at = pid;
+    for (let hops = 0; procs.has(at) && hops < 64; hops++) {
+      if (at === rootPid) return true;
+      const { ppid } = procs.get(at);
+      if (ppid === at || ppid <= 1) return false;
+      at = ppid;
+    }
+    return at === rootPid;
+  };
+  const ids = new Set();
+  for (const [pid, { cmd }] of procs) {
+    const words = cmd.trim().split(/\s+/);
+    const at = words.indexOf('attach');
+    if (at < 1 || !words[at + 1]) continue;
+    const runner = words.slice(0, at).map((w) => w.split('/').pop());
+    const viaNode = /^(node|bun)$/.test(runner[0] || '') && words.slice(1, at).some((w) => /claude/.test(w));
+    if (!/claude/.test(runner[0] || '') && !viaNode) continue;
+    if (!mine(pid)) ids.add(words[at + 1]);
+  }
+  return ids;
+}
+
+/** The background sessions open in another window right now. */
+export async function sessionsOpenElsewhere(rootPid = process.pid) {
+  const out = await run('ps', ['-axo', 'pid=,ppid=,command=']);
+  return out ? attachedOutside(out, rootPid) : new Set();
+}
