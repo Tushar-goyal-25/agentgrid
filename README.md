@@ -32,8 +32,15 @@ the tile you are in; the app's own keys all use ⌘.
 | ⌘R, or ↻ | Redraw every tile, or one (also done by itself after a resize or when you come back) |
 | ⌘+ / ⌘- | Bigger / smaller text |
 
+Notifications (🔔 or ⌘,): a Mac notification when an agent needs you, finishes or
+fails while you are in another app (click it to go to that tile), and the same on
+your phone through [ntfy](https://ntfy.sh), a free app with no account. Turn on "On my
+phone", scan the code with the phone, and it subscribes to a private random topic.
+What is sent is only an agent's name and what happened; you can use your own ntfy
+server instead of ntfy.sh.
+
 Drop a file on a tile and its path goes to that agent. Outlines are each session's own
-colour, yellow when it needs you, green when done, red when failed. A session already
+colour, yellow when it needs you and red when it failed (a finished one keeps its colour). A session already
 open in another window is shown read-only, with a button to go to that window; Codex
 sessions get a box to queue a message.
 
@@ -110,7 +117,7 @@ whole kind.
 ### Colours
 
 Each session's outline has its own colour while it works. It turns yellow when the
-agent needs you, green when it is done and red when it failed. The selected tile is
+agent needs you and red when it failed; a finished agent keeps its own colour. The selected tile is
 drawn in heavy lines.
 
 ## Starting agents here

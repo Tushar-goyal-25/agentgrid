@@ -12,7 +12,8 @@ const area = $('#area');
 
 // Each session's own colour while it works; the state's colour when it needs saying.
 const SESSION_COLORS = ['#5fafff', '#af87ff', '#00d7d7', '#ff87d7', '#87afff', '#d787ff', '#87afaf', '#d7af87', '#afafff', '#5fafaf', '#d7d7ff', '#87d7ff'];
-const STATE_COLORS = { waiting: '#ffd700', done: '#5faf5f', failed: '#ff5f5f' };
+// Only when it needs you (or broke) does a tile change colour; done keeps its own.
+const STATE_COLORS = { waiting: '#ffd700', failed: '#ff5f5f' };
 const MARK = { working: '●', waiting: '▲', done: '✓', failed: '✗', idle: '·' };
 const CELL_W = 8; // layout units, roughly a character, so layout.js's limits mean the same here
 const CELL_H = 17;
@@ -479,6 +480,8 @@ api.onHost((msg) => {
     t.body.append(t.over);
   } else if (msg.t === 'flash') {
     flash(msg.text);
+  } else if (msg.t === 'settings') {
+    drawSettings(msg);
   } else if (msg.t === 'history') {
     list.history = msg.list;
     if (!$('#modal').hidden && $('#modal').dataset.kind === 'list') drawList();
@@ -635,6 +638,92 @@ function drawList(focusSearch = false) {
   }
 }
 
+// ─────────────────────────────── notifications ───────────────────────────────
+
+function openSettings() {
+  const m = $('#modal');
+  m.dataset.kind = 'settings';
+  m.hidden = false;
+  m.replaceChildren(el('div', 'dialog', ''));
+  api.send({ t: 'settings' });
+}
+
+function switchRow(label, hint, on, flip) {
+  const row = el('div', 'setRow');
+  const text = el('div', 'setText');
+  text.append(el('div', 'setLabel', label));
+  if (hint) text.append(el('div', 'setHint', hint));
+  const sw = el('button', `switch${on ? ' on' : ''}`);
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-checked', String(on));
+  sw.addEventListener('click', () => flip(!on));
+  row.append(text, sw);
+  return row;
+}
+
+function drawSettings({ settings: s, url, qr }) {
+  const m = $('#modal');
+  if (m.hidden || m.dataset.kind !== 'settings') return;
+  const save = (patch) => api.send({ t: 'settings', patch });
+  const d = el('div', 'dialog settings');
+  d.append(el('h2', '', 'Notifications'));
+  const body = el('div', 'setBody');
+  body.append(switchRow('On this Mac', 'A notification when you are in another app; click it to go to the agent.', s.desktop, (v) => save({ desktop: v })));
+
+  const when = el('div', 'setRow');
+  const wt = el('div', 'setText');
+  wt.append(el('div', 'setLabel', 'Tell me when an agent'));
+  const chips = el('div', 'chips');
+  for (const [key, label] of [['waiting', 'needs me'], ['done', 'finishes'], ['failed', 'fails']]) {
+    const c = el('button', `chip${s.on[key] ? ' on' : ''}`, label);
+    c.addEventListener('click', () => save({ on: { [key]: !s.on[key] } }));
+    chips.append(c);
+  }
+  wt.append(chips);
+  when.append(wt);
+  body.append(when);
+
+  body.append(switchRow('On my phone', 'Through ntfy, a free app with no account. Off until you turn it on.', s.phone, (v) => save({ phone: v })));
+  if (s.phone) {
+    const phone = el('div', 'phone');
+    if (qr) {
+      const img = document.createElement('img');
+      img.src = qr;
+      img.alt = 'QR code to subscribe on your phone';
+      phone.append(img);
+    }
+    const steps = el('div', 'steps');
+    steps.append(
+      el('div', '', '1. Install ntfy on your phone (App Store or Google Play).'),
+      el('div', '', '2. Scan this code with the phone camera, or in ntfy tap + and add this topic:'),
+    );
+    const topic = el('code', 'topic', s.topic);
+    steps.append(topic);
+    steps.append(el('div', 'setHint', `Anyone who knows the topic can read these, so it is random. What is sent: an agent's name and that it needs you, finished or failed, through ${s.server.replace(/^https?:\/\//, '')}.`));
+    const actions = el('div', 'actions');
+    const fresh = el('button', '', 'New private topic');
+    fresh.addEventListener('click', () => save({ newTopic: true }));
+    const server = el('input');
+    server.type = 'text';
+    server.value = s.server;
+    server.title = 'Your own ntfy server, if you run one';
+    server.addEventListener('change', () => save({ server: server.value.trim() || 'https://ntfy.sh' }));
+    actions.append(fresh, server);
+    steps.append(actions);
+    phone.append(steps);
+    body.append(phone);
+  }
+  d.append(body);
+  const foot = el('div', 'setFoot');
+  const test = el('button', 'primary', 'Send a test');
+  test.addEventListener('click', () => api.send({ t: 'testNotify' }));
+  const done = el('button', '', 'Done');
+  done.addEventListener('click', closeModal);
+  foot.append(test, done);
+  d.append(foot);
+  m.replaceChildren(d);
+}
+
 /** Highlight another row, without redrawing the list. */
 function moveCursor(i) {
   const rows = [...document.querySelectorAll('#modal .row')];
@@ -685,6 +774,7 @@ document.addEventListener(
       e.preventDefault();
       return drawList();
     }
+    if (!m.hidden && m.dataset.kind === 'settings' && e.key === 'Escape') return closeModal();
     if (!m.hidden || !e.metaKey) return;
     // ⌘1 to ⌘9: that tile. ⌘ arrows: the tile in that direction.
     if (/^[1-9]$/.test(e.key) && !e.shiftKey) {
@@ -708,6 +798,7 @@ api.onCommand((c) => {
   else if (c.t === 'view') setView(c.view);
   else if (c.t === 'zoom') toggleZoom();
   else if (c.t === 'toMain') makeMain();
+  else if (c.t === 'settings') openSettings();
   else if (c.t === 'refresh') {
     refreshAll();
     flash('Redrew every tile');
@@ -739,6 +830,7 @@ document.addEventListener('pip', () => {
   render();
 });
 $('#list').addEventListener('click', openList);
+$('#bell').addEventListener('click', openSettings);
 $('#refresh').addEventListener('click', () => {
   refreshAll();
   flash('Redrew every tile');

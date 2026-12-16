@@ -1,7 +1,7 @@
 // The agentgrid app: one window, every agent a real terminal in it.
 // The window draws; desktop/host.mjs, run under plain Node, runs the sessions.
 
-import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, Notification, shell } from 'electron';
 import { spawn, execFileSync } from 'node:child_process';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -30,7 +30,9 @@ function startHost() {
   host = spawn(nodeBinary(), [path.join(HERE, 'host.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
   readline.createInterface({ input: host.stdout }).on('line', (line) => {
     try {
-      win?.webContents.send('host', JSON.parse(line));
+      const msg = JSON.parse(line);
+      if (msg.t === 'notify') return notify(msg);
+      win?.webContents.send('host', msg);
     } catch {
       // Not a message.
     }
@@ -40,6 +42,21 @@ function startHost() {
     win?.webContents.send('host', { t: 'flash', text: `The session helper stopped (${code}). Restarting it.` });
     if (win) setTimeout(startHost, 1000);
   });
+}
+
+/** A desktop notification; clicking it brings the window up on that agent's tile. */
+function notify({ id, title, body, test }) {
+  // Looking at the window already: the tile's colour says it.
+  if (!test && win?.isFocused()) return;
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, silent: false });
+  n.on('click', () => {
+    if (!win) return;
+    win.show();
+    win.focus();
+    if (id) win.webContents.send('host', { t: 'goto', id });
+  });
+  n.show();
 }
 
 ipcMain.on('host', (_e, msg) => {
@@ -74,6 +91,7 @@ function menu() {
         { label: 'Blank Tile (for a PiP video)', accelerator: 'CmdOrCtrl+E', click: send('pip') },
         { type: 'separator' },
         { label: 'Redraw Every Tile', accelerator: 'CmdOrCtrl+R', click: send('refresh') },
+        { label: 'Notifications…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
         { type: 'separator' },
         { label: 'Bigger Text', accelerator: 'CmdOrCtrl+Plus', click: send('font', { step: 1 }) },
         { label: 'Smaller Text', accelerator: 'CmdOrCtrl+-', click: send('font', { step: -1 }) },

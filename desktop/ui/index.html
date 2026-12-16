@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:" />
     <title>agentgrid</title>
     <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
     <link rel="stylesheet" href="style.css" />
@@ -19,6 +19,7 @@
       </div>
       <button id="pip" title="Blank tile for a picture-in-picture video (⌘E)">Blank tile</button>
       <button id="refresh" title="Redraw every tile (⌘R)">↻ Refresh</button>
+      <button id="bell" title="Notifications on this Mac and your phone (⌘,)">🔔</button>
       <button id="list" title="Every agent (⌘L)">Agents</button>
       <button id="launch" class="primary" title="Start an agent (⌘T)">+ New</button>
     </header>

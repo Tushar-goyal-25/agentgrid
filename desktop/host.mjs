@@ -16,6 +16,8 @@ import { mergeProviders } from '../src/providers.js';
 import { withLaunched } from '../src/launched.js';
 import { attachedElsewhere, focusProcess } from '../src/focus.js';
 import { history, resumeCommand } from '../src/history.js';
+import { changes, loadSettings, message, saveSettings, subscribeUrl, toPhone } from '../src/notify.js';
+import QRCode from 'qrcode';
 
 const POLL_MS = 2000;
 const HIDDEN_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'agentgrid', 'hidden.json');
@@ -93,7 +95,35 @@ async function poll() {
     }
   }
   sessions = next;
-  out({ t: 'sessions', list: list.map((s) => describe(s, hidden)), warning: provider.warning || '' });
+  const described = list.map((s) => describe(s, hidden));
+  out({ t: 'sessions', list: described, warning: provider.warning || '' });
+  notifyChanges(described.filter((s) => !s.launched));
+}
+
+// ─── notifications: an agent needs you, finished, or failed ───
+const lastStatus = new Map();
+function notifyChanges(list) {
+  const events = changes(lastStatus, list);
+  if (!events.length) return;
+  const settings = loadSettings();
+  for (const e of events) {
+    if (!settings.on[e.kind]) continue;
+    const m = { ...message(e), kind: e.kind, id: e.id };
+    if (settings.desktop) out({ t: 'notify', ...m });
+    if (settings.phone) toPhone(settings, m);
+  }
+}
+
+async function settingsView() {
+  const settings = loadSettings();
+  const url = subscribeUrl(settings);
+  let qr = '';
+  try {
+    qr = await QRCode.toDataURL(url, { margin: 1, width: 220, color: { dark: '#111111', light: '#ffffff' } });
+  } catch {
+    // Shown without the code.
+  }
+  return { t: 'settings', settings, url, qr };
 }
 
 function start(s, cols, rows) {
@@ -179,6 +209,27 @@ const handlers = {
     else hidden.add(id);
     saveHidden(hidden);
     poll();
+  },
+  async settings({ patch }) {
+    if (patch) {
+      const s = loadSettings();
+      const next = { ...s, ...patch, on: { ...s.on, ...(patch.on || {}) } };
+      if (patch.newTopic) {
+        delete next.newTopic;
+        next.topic = '';
+      }
+      saveSettings(next);
+    }
+    out(await settingsView());
+  },
+  async testNotify() {
+    const settings = loadSettings();
+    const m = { title: 'agentgrid test', body: 'Notifications reach you here.', kind: 'done' };
+    if (settings.desktop) out({ t: 'notify', ...m, test: true });
+    if (settings.phone) {
+      const ok = await toPhone(settings, m);
+      out({ t: 'flash', text: ok ? 'Test sent to your phone' : `Could not reach ${settings.server}` });
+    }
   },
   history() {
     // Each past session, and the tile it already has when it is running.

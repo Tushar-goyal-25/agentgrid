@@ -50,9 +50,9 @@ const C = {
 const STATUS_FG = { working: 75, waiting: 220, done: 78, failed: 203, idle: 245 };
 const STATUS_MARK = { waiting: '▲', done: '✓', failed: '✗', idle: '·' };
 // Each session's own outline colour (256-colour codes), given out in turn. None of them is
-// the yellow, green or red the outline turns for "needs you", "done" or "failed".
+// the yellow or red the outline turns for "needs you" or "failed".
 const SESSION_COLORS = [75, 141, 44, 212, 111, 177, 109, 180, 147, 73, 189, 117];
-const STATE_EDGE = { waiting: 220, done: 71, failed: 203 };
+const STATE_EDGE = { waiting: 220, failed: 203 };
 // Thin rounded lines, and heavy ones for the selected tile.
 const LINES = { thin: ['╭', '╮', '╰', '╯', '─', '│'], heavy: ['┏', '┓', '┗', '┛', '━', '┃'] };
 
@@ -1833,7 +1833,7 @@ export class App {
         const top = r.y + TOP;
         const box = this.inner(id, r);
         const focused = id === this.focusId;
-        // Its own colour, or yellow / green / red for needs you / done / failed. The
+        // Its own colour, or yellow / red for needs you / failed. The
         // selected tile is drawn in heavy lines.
         const edge = `${focused ? '1;' : ''}38;5;${this.edgeColor(id)}`;
         const [tl, tr, bl, br, hz, vt] = focused ? LINES.heavy : LINES.thin;

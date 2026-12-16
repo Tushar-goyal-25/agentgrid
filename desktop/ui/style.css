@@ -92,3 +92,28 @@ button.primary { background: #2f5d8f; border-color: #3d73ad; }
 #bar button, #views { flex: none; white-space: nowrap; }
 #flash { flex: 0 1 auto; min-width: 0; }
 .tab { min-width: 0; flex: 0 1 auto; }
+
+/* Notifications */
+.dialog.settings { width: min(640px, 92vw); }
+.setBody { padding: 6px 18px 4px; }
+.setRow { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 1px solid #26262d; }
+.setText { flex: 1; min-width: 0; }
+.setLabel { font-weight: 600; color: #e6e6ec; }
+.setHint { color: #7a7a84; font-size: 12px; margin-top: 3px; line-height: 1.45; }
+.switch { flex: none; width: 40px; height: 23px; border-radius: 12px; padding: 0; border: 0; background: #3a3a44; position: relative; transition: background .15s; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch.on { background: #3d8bfd; }
+.switch.on::after { transform: translateX(17px); }
+.switch:hover { background: #474752; }
+.switch.on:hover { background: #4a95ff; }
+.chips { display: flex; gap: 6px; margin-top: 9px; }
+.chip { border-radius: 14px; padding: 4px 12px; background: #24242b; color: var(--dim); }
+.chip.on { background: rgba(61,139,253,.18); border-color: #3d8bfd; color: #cfe2ff; }
+.phone { display: flex; gap: 18px; padding: 14px 0 6px; align-items: flex-start; }
+.phone img { width: 150px; height: 150px; border-radius: 8px; flex: none; image-rendering: pixelated; }
+.steps { display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: #c4c4cc; min-width: 0; }
+.topic { font: 12.5px var(--font); background: #141418; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; user-select: text; color: #e6e6ec; overflow-wrap: anywhere; }
+.actions { display: flex; gap: 8px; margin-top: 4px; }
+.dialog .actions input[type=text] { width: auto; flex: 1; min-width: 0; background: #141418; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: 12px var(--font); outline: none; }
+.setFoot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+#bell { padding: 4px 9px; }
