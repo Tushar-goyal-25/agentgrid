@@ -1,0 +1,42 @@
+{
+  "name": "agentgrid",
+  "version": "0.1.0",
+  "description": "See every Claude Code background agent at once: a live, tiled grid in one terminal window.",
+  "type": "module",
+  "bin": {
+    "agentgrid": "bin/agentgrid.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/agentgrid.js",
+    "demo": "node bin/agentgrid.js --demo",
+    "test": "node --test test/*.test.js",
+    "smoke": "node test/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "keywords": [
+    "claude-code",
+    "agents",
+    "terminal",
+    "tui",
+    "multiplexer",
+    "grid"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/headless": "^6.0.0",
+    "node-pty": "^1.1.0"
+  }
+}

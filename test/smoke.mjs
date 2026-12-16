@@ -1,0 +1,214 @@
+// End-to-end check: runs the real program in a simulated terminal with stand-in agents
+// and looks at what ends up on screen. Run with `npm run smoke` (takes a few seconds).
+//
+//   node test/smoke.mjs            run the checks
+//   node test/smoke.mjs --show     also print the screens
+
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const pty = require('node-pty');
+const { Terminal } = require('@xterm/headless');
+
+const BIN = fileURLToPath(new URL('../bin/agentgrid.js', import.meta.url));
+const SHOW = process.argv.includes('--show');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// node-pty's macOS helper can lose its execute bit in npm; the program repairs it on
+// first use, and this harness needs it before then.
+for (const f of [`prebuilds/${process.platform}-${process.arch}/spawn-helper`, 'build/Release/spawn-helper']) {
+  const file = path.join(path.dirname(require.resolve('node-pty/package.json')), f);
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o755);
+}
+
+function launch(args, cols = 150, rows = 44) {
+  const term = new Terminal({ cols, rows, allowProposedApi: true });
+  const proc = pty.spawn(process.execPath, [BIN, ...args], {
+    name: 'xterm-256color',
+    cols,
+    rows,
+    env: { ...process.env, TERM_PROGRAM: 'smoke-test', COLORTERM: 'truecolor' },
+  });
+  let exit = null;
+  proc.onData((d) => term.write(d));
+  proc.onExit((e) => (exit = e));
+  return {
+    proc,
+    term,
+    send: (s) => proc.write(s),
+    get exit() {
+      return exit;
+    },
+    screen() {
+      const lines = [];
+      for (let y = 0; y < rows; y++) lines.push(term.buffer.active.getLine(y).translateToString(true));
+      return lines;
+    },
+    async until(test, what, ms = 8000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        await sleep(60);
+        const lines = this.screen();
+        if (test(lines)) return lines;
+        if (Date.now() > end) {
+          console.error(lines.join('\n'));
+          assert.fail(`timed out waiting for: ${what}`);
+        }
+      }
+    },
+    show(title) {
+      if (SHOW) console.log(`\n── ${title} ${'─'.repeat(60)}\n${this.screen().join('\n')}`);
+    },
+  };
+}
+
+const click = (x, y) => `\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`;
+const LEADER = '\x1c';
+// A tile's title bar reads "<number> <agent name>"; count those below the top bar.
+const TITLE = /\d (fix-login-redirect|add-export-to-csv|upgrade-test-runner|refactor-billing-module|write-onboarding-docs|speed-up-search-index|tidy-feature-flags|migrate-image-storage)/g;
+const tiles = (lines) => (lines.slice(1).join('\n').match(TITLE) || []).length;
+const SUB_TITLE = /\d (explore-auth-code|review-the-diff|check-test-coverage|find-dead-code|read-api-docs|trace-slow-query|compare-two-approaches)/g;
+const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).length;
+
+// ── 1. tiles appear, a new agent gets its own tile, keys and mouse switch focus ──
+{
+  const g = launch(['--demo', '4']);
+  let lines = await g.until((l) => tiles(l) === 3, 'three tiles at the start');
+  g.show('three agents');
+  assert.match(lines[0], /agentgrid/);
+  assert.match(lines[0], /1 fix-login-redirect/);
+
+  lines = await g.until((l) => tiles(l) === 4, 'the fourth agent to get a tile on its own');
+  g.show('fourth agent arrived');
+  assert.match(lines[0], /4 refactor-bill/);
+
+  // Typing reaches the focused agent (1), and Ctrl+U (what terminals send for
+  // "delete the line") clears it there.
+  g.send('hello there');
+  await g.until((l) => l.some((x) => x.includes('❯ hello there')), 'typed text in the focused tile');
+  g.send('\x15');
+  await g.until((l) => !l.some((x) => x.includes('hello there')), 'Ctrl+U to clear the line');
+
+  // Leader then 2 moves focus: typing now lands in the second tile, on the right.
+  g.send(`${LEADER}2`);
+  g.send('beta');
+  lines = await g.until((l) => l.some((x) => x.includes('❯ beta')), 'typing in tile 2');
+  const row = lines.find((x) => x.includes('❯ beta'));
+  assert.ok(row.indexOf('❯ beta') > 60, 'tile 2 is on the right half');
+  g.send('\x15');
+
+  // Shift+Left goes back to tile 1.
+  g.send('\x1b[1;2D');
+  g.send('alpha');
+  lines = await g.until((l) => l.some((x) => x.includes('❯ alpha')), 'typing in tile 1 after Shift+Left');
+  assert.ok(lines.find((x) => x.includes('❯ alpha')).indexOf('❯ alpha') < 10);
+  g.send('\x15');
+
+  // A click in the bottom-right tile focuses it.
+  g.send(click(120, 35));
+  g.send('gamma');
+  lines = await g.until((l) => l.some((x) => x.includes('❯ gamma')), 'typing in the clicked tile');
+  const at = lines.findIndex((x) => x.includes('❯ gamma'));
+  assert.ok(at > 22 && lines[at].indexOf('❯ gamma') > 60, 'the clicked tile is bottom right');
+  g.send('\x15');
+
+  // Zoom: one agent fills the window; again returns to the grid.
+  g.send(`${LEADER}z`);
+  lines = await g.until((l) => tiles(l) === 1 && /one agent/.test(l[0]), 'zoomed view');
+  g.show('zoomed');
+  g.send(`${LEADER}z`);
+  await g.until((l) => tiles(l) === 4 && /grid/.test(l[0]), 'back to the grid');
+
+  // Main + side view, then help, then quit.
+  g.send(`${LEADER}m`);
+  await g.until((l) => /main \+ side/.test(l[0]), 'main + side view');
+  g.show('main + side');
+  g.send(`${LEADER}?`);
+  await g.until((l) => l.some((x) => x.includes('agentgrid keys')), 'help');
+  g.show('help');
+  g.send('x');
+  await g.until((l) => !l.some((x) => x.includes('agentgrid keys')), 'help closed by a key');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0, 'quits cleanly');
+}
+
+// ── 2. more than six agents: six tiles here, the rest asked for in another window ──
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  const log = path.join(dir, 'opened.txt');
+  const g = launch(['--demo', '8', '--demo-instant', '--window-cmd', `echo {cmd} >> ${log}; true`], 180, 50);
+  let lines = await g.until((l) => tiles(l) === 6 && /window 1\/2/.test(l[0]), 'six tiles and a second window');
+  g.show('eight agents, window 1');
+  assert.equal(tiles(lines), 6, 'never more than six tiles in a window');
+
+  await g.until(() => fs.existsSync(log), 'the request for a second window');
+  await sleep(2500); // two more checks of the agent list
+  const opened = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(opened.length, 1, 'the second window is asked for once, not on every check');
+  assert.match(opened[0], /--window 2 /);
+  assert.match(opened[0], /--auto-close/);
+
+  // The same agents can be paged to in this window.
+  g.send(`${LEADER}]`);
+  lines = await g.until((l) => /window 2\/2/.test(l[0]) && tiles(l) === 2, 'window 2 shows the last two agents');
+  g.show('eight agents, window 2');
+  assert.match(lines[0], /1 tidy-feature-flags/);
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ── 3. sub-agents: another window is asked for; shown here, up to ten tiles; any tile can go full ──
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-smoke-'));
+  const log = path.join(dir, 'opened.txt');
+  const g = launch(['--demo', '3', '--window-cmd', `echo {cmd} >> ${log}; true`], 200, 56);
+  let lines = await g.until((l) => tiles(l) === 3 && l.some((x) => x.includes('7 sub-agents')), 'a sub-agent count on the third tile');
+
+  // Leader 3, leader s: the third agent's sub-agents are asked for in another window.
+  g.send(`${LEADER}3${LEADER}s`);
+  await g.until(() => fs.existsSync(log), 'the request for a sub-agent window');
+  const asked = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /--subagents demo-03 /);
+  assert.doesNotMatch(asked[0], /--auto-close/, 'a window you asked for stays until you close it');
+
+  // Leader S shows them in this window instead: seven tiles in one window.
+  g.send(`${LEADER}S`);
+  lines = await g.until(
+    (l) => /sub-agents of upgrade-test-runner/.test(l[0]) && subTiles(l) === 7,
+    'seven sub-agent tiles in one window',
+  );
+  g.show('seven sub-agents');
+  assert.doesNotMatch(lines[0], /window 1\//, 'seven sub-agents fit one window');
+
+  // Clicking "full" on a tile makes it fill the window; "tiles" brings the rest back.
+  const y = lines.findIndex((x, i) => i > 0 && x.includes(' full'));
+  const x = lines[y].lastIndexOf(' full') + 2;
+  g.send(click(x, y));
+  lines = await g.until((l) => subTiles(l) === 1 && l[1].includes(' tiles'), 'one tile filling the window');
+  g.show('one sub-agent, full window');
+  g.send(click(lines[1].lastIndexOf(' tiles') + 2, 1));
+  await g.until((l) => subTiles(l) === 7, 'all seven tiles again');
+
+  // Back to the agents.
+  g.send(`${LEADER}b`);
+  await g.until((l) => tiles(l) === 3 && !/sub-agents of/.test(l[0]), 'back to the three agents');
+  g.send(`${LEADER}q`);
+  const end = Date.now() + 3000;
+  while (!g.exit && Date.now() < end) await sleep(50);
+  assert.equal(g.exit?.exitCode, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('smoke: all checks passed');
+process.exit(0);

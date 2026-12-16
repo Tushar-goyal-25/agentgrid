@@ -1,0 +1,242 @@
+// Command line: read the options, pick where agents come from, start the grid.
+
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { App } from './app.js';
+import { claudeProvider } from './sessions.js';
+import { subagentProvider } from './subagents.js';
+import { demoProvider } from './demo.js';
+import { VIEWS } from './layout.js';
+import { parseLeader } from './util.js';
+
+const BIN = fileURLToPath(new URL('../bin/agentgrid.js', import.meta.url));
+const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+const HELP = `agentgrid ${PKG.version}
+See every Claude Code background agent at once, tiled in one terminal window.
+
+Usage
+  agentgrid [options]
+
+Options
+  --view <grid|main|single>   Starting view (default: grid)
+  --tiles <n>                 Most agent tiles in one window, 1-10 (default: 6)
+  --sub-tiles <n>             Most sub-agent tiles in one window, 1-10 (default: 10)
+  --subagents <session-id>    Show one agent's sub-agents (the agents it started)
+  --one-window                Never open another window: page through agents instead
+  --window <n>                Show the nth window's agents (window 2 = agents 7-12)
+  --window-cmd <command>      How to open another terminal window. {cmd} is replaced
+                              by the command to run in it. Needed for terminals other
+                              than Apple Terminal and iTerm2.
+  --cwd <path>                Only agents started under this folder
+  --leader <key>              Command key (default: ctrl-\\). Example: ctrl-]
+  --interval <ms>             How often to check for new agents (default: 2000)
+  --claude <path>             The claude program to use (default: claude)
+  --colors <256|truecolor>    Force a colour depth (default: from the terminal)
+  --no-mouse                  Leave the mouse to the terminal
+  --no-shift-arrows           Do not use Shift+arrows to switch agent
+  --demo [n]                  Try it with n stand-in agents (default: 4), no Claude Code needed
+  -h, --help                  Show this help
+  -v, --version               Show the version
+
+Inside the grid
+  Shift+arrows or a click switches agent. "full" on a tile makes it fill the window.
+  The command key (ctrl-\\ unless changed) followed by ? lists every key; followed
+  by s it opens the focused agent's sub-agents; followed by q it quits. Quitting
+  only closes the view: your agents keep running.
+`;
+
+function fail(message) {
+  console.error(`agentgrid: ${message}\nRun "agentgrid --help" for the options.`);
+  process.exit(2);
+}
+
+export function parseArgs(argv) {
+  const o = {
+    view: 'grid',
+    tiles: 6,
+    subTiles: 10,
+    subagents: undefined,
+    label: undefined,
+    page: 0,
+    oneWindow: false,
+    autoClose: false,
+    windowCmd: undefined,
+    cwd: undefined,
+    leader: 'ctrl-\\',
+    interval: 2000,
+    claude: 'claude',
+    colors: undefined,
+    mouse: true,
+    shiftArrows: true,
+    demo: 0,
+    demoDir: undefined,
+    demoInstant: false,
+  };
+  const number = (flag, value, min, max) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < min || n > max) fail(`${flag} needs a whole number from ${min} to ${max}`);
+    return n;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = () => {
+      if (i + 1 >= argv.length) fail(`${a} needs a value`);
+      return argv[++i];
+    };
+    switch (a) {
+      case '-h':
+      case '--help':
+        process.stdout.write(HELP);
+        process.exit(0);
+        break;
+      case '-v':
+      case '--version':
+        console.log(PKG.version);
+        process.exit(0);
+        break;
+      case '--view':
+        o.view = value();
+        if (!VIEWS.includes(o.view)) fail(`--view must be one of ${VIEWS.join(', ')}`);
+        break;
+      case '--tiles':
+        o.tiles = number(a, value(), 1, 10);
+        break;
+      case '--sub-tiles':
+        o.subTiles = number(a, value(), 1, 10);
+        break;
+      case '--subagents':
+        o.subagents = value();
+        if (!/^[A-Za-z0-9-]+$/.test(o.subagents)) fail('--subagents needs a session id');
+        break;
+      case '--label':
+        o.label = value();
+        break;
+      case '--window':
+        o.page = number(a, value(), 1, 99) - 1;
+        break;
+      case '--one-window':
+        o.oneWindow = true;
+        break;
+      case '--auto-close':
+        o.autoClose = true;
+        break;
+      case '--window-cmd':
+        o.windowCmd = value();
+        break;
+      case '--cwd':
+        o.cwd = value();
+        break;
+      case '--leader':
+        o.leader = value();
+        break;
+      case '--interval':
+        o.interval = number(a, value(), 500, 60000);
+        break;
+      case '--claude':
+        o.claude = value();
+        break;
+      case '--colors':
+        o.colors = value();
+        if (o.colors !== '256' && o.colors !== 'truecolor') fail('--colors must be 256 or truecolor');
+        break;
+      case '--no-mouse':
+        o.mouse = false;
+        break;
+      case '--no-shift-arrows':
+        o.shiftArrows = false;
+        break;
+      case '--demo':
+        o.demo = 4;
+        if (/^\d+$/.test(argv[i + 1] ?? '')) o.demo = number(a, argv[++i], 1, 24);
+        break;
+      case '--demo-dir':
+        o.demoDir = value();
+        break;
+      case '--demo-instant':
+        o.demoInstant = true;
+        break;
+      default:
+        fail(`unknown option ${a}`);
+    }
+  }
+  return o;
+}
+
+/**
+ * The options another window needs to behave like this one.
+ * @param sub { id, name } when that window is to show one agent's sub-agents
+ */
+function forwarded(o, demoDir, sub) {
+  const args = ['--view', o.view, '--tiles', String(o.tiles), '--sub-tiles', String(o.subTiles)];
+  args.push('--leader', o.leader, '--interval', String(o.interval));
+  if (sub) args.push('--subagents', sub.id, '--label', sub.name);
+  if (o.windowCmd) args.push('--window-cmd', o.windowCmd);
+  if (o.colors) args.push('--colors', o.colors);
+  if (!o.mouse) args.push('--no-mouse');
+  if (!o.shiftArrows) args.push('--no-shift-arrows');
+  if (o.demo) args.push('--demo', String(o.demo), '--demo-dir', demoDir);
+  else {
+    args.push('--claude', o.claude);
+    if (o.cwd) args.push('--cwd', o.cwd);
+  }
+  return args;
+}
+
+export function main(argv) {
+  const o = parseArgs(argv);
+  const leader = parseLeader(o.leader);
+  if (!leader) fail('--leader must be a control key such as ctrl-\\ or ctrl-]');
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.error('agentgrid draws in a terminal: run it directly in one, not through a pipe.');
+    process.exit(1);
+  }
+
+  let provider;
+  let demoDir;
+  if (o.demo) {
+    const demo = demoProvider({ count: o.demo, dir: o.demoDir, instant: o.demoInstant });
+    demoDir = demo.dir;
+    provider = o.subagents ? demo.children({ id: o.subagents, name: o.label })?.provider : demo;
+    if (!provider) fail(`the demo has no sub-agents for ${o.subagents}`);
+  } else if (o.subagents) {
+    provider = subagentProvider({ sessionId: o.subagents, name: o.label });
+  } else {
+    provider = claudeProvider({ claudeBin: o.claude, cwd: o.cwd });
+  }
+  const currentSub = o.subagents ? { id: o.subagents, name: o.label || o.subagents.slice(0, 8) } : null;
+
+  const app = new App({
+    provider,
+    leader,
+    view: o.view,
+    tiles: o.tiles,
+    subTiles: o.subTiles,
+    currentSub,
+    label: currentSub ? `sub-agents of ${currentSub.name}` : '',
+    page: o.page,
+    // Only the first window opens others, so two windows never both open a third.
+    autoWindows: !o.oneWindow && o.page === 0,
+    autoClose: o.autoClose,
+    windowCmd: o.windowCmd,
+    // Page 0 is a window of its own (an agent's sub-agents); later pages are the
+    // overflow of this one and close themselves when they empty.
+    windowArgv: (page, sub) => [
+      process.execPath,
+      BIN,
+      ...(page > 0 ? ['--window', String(page + 1), '--auto-close', '--one-window'] : []),
+      ...forwarded(o, demoDir, sub),
+    ],
+    interval: o.interval,
+    mouse: o.mouse,
+    shiftArrows: o.shiftArrows,
+    truecolor: o.colors ? o.colors === 'truecolor' : /truecolor|24bit/i.test(process.env.COLORTERM || ''),
+  });
+
+  const crash = (err) => app.stop(1, `agentgrid stopped on an error:\n${err?.stack || err}`);
+  process.on('uncaughtException', crash);
+  process.on('unhandledRejection', crash);
+  for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(sig, () => app.stop(0));
+
+  app.start();
+}
