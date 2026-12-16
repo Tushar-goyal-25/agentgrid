@@ -36,7 +36,24 @@ JSON
 cat > "$APP/Contents/Resources/app/main.mjs" <<JS
 process.env.AGENTGRID_NODE ||= '$NODE';
 process.env.PATH = '$(dirname "$NODE")' + ':/opt/homebrew/bin:/usr/local/bin:' + (process.env.PATH || '/usr/bin:/bin');
-await import('$REPO/desktop/main.mjs');
+try {
+  await import('$REPO/desktop/main.mjs');
+} catch (err) {
+  // Blocked by macOS's privacy rules: say how to allow it, in place of a stack trace.
+  const { app, dialog, shell } = await import('electron');
+  await app.whenReady();
+  const blocked = err && (err.code === 'EPERM' || err.code === 'EACCES');
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    message: blocked ? 'agentgrid needs access to your Desktop folder' : 'agentgrid could not start',
+    detail: blocked
+      ? 'Its code and your projects are there. In System Settings, Privacy & Security, Files & Folders (or Full Disk Access), turn agentgrid on, then open it again.'
+      : String(err && err.stack || err),
+    buttons: blocked ? ['Open Settings', 'Quit'] : ['Quit'],
+  });
+  if (blocked && response === 0) await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
+  app.quit();
+}
 JS
 # Copies keep Electron's 1980 date, which Spotlight can pass over.
 touch "$APP" "$APP/Contents" "$PL"
