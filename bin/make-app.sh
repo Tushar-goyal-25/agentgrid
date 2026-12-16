@@ -1,17 +1,38 @@
 #!/bin/sh
 # Makes agentgrid.app in your own Applications folder (~/Applications), so the app opens
-# from Spotlight, Launchpad or the Dock like any other. Needs no admin rights.
+# from Spotlight, Launchpad or the Dock like any other, and macOS lets it send
+# notifications under its own name. Needs no admin rights.
 # Usage, from the agentgrid folder:  npm run make-app   (or: sh bin/make-app.sh [folder])
+# Run it again after updating Electron; agentgrid's own code is read from this folder,
+# so a git pull needs only the app restarted.
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-"$HOME/Applications"}
 NODE=$(command -v node || true)
 [ -n "$NODE" ] || { echo "Node was not found: install it first (nodejs.org)."; exit 1; }
-[ -x "$REPO/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" ] || {
+ELECTRON="$REPO/node_modules/electron/dist/Electron.app"
+[ -x "$ELECTRON/Contents/MacOS/Electron" ] || {
   echo "Electron is not downloaded yet. Run, in $REPO:  npm install && node node_modules/electron/install.js"; exit 1; }
 mkdir -p "$DEST"
 APP="$DEST/agentgrid.app"
 rm -rf "$APP"
-# A tiny AppleScript app that starts agentgrid's window, using this folder's Electron and Node.
-osacompile -o "$APP" -e "do shell script \"cd '$REPO' && AGENTGRID_NODE='$NODE' PATH='$(dirname "$NODE")':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin '$REPO/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron' '$REPO/desktop/main.mjs' > /dev/null 2>&1 &\""
+# A copy of Electron with its own name and identity: macOS refuses notifications to the
+# plain Electron download, and lists this one as agentgrid in its settings.
+ditto "$ELECTRON" "$APP"
+PL="$APP/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string com.agentgrid.app "$PL"
+plutil -replace CFBundleName -string agentgrid "$PL"
+plutil -replace CFBundleDisplayName -string agentgrid "$PL"
+# The app it runs: a stub that loads agentgrid from this folder.
+mkdir -p "$APP/Contents/Resources/app"
+cat > "$APP/Contents/Resources/app/package.json" <<JSON
+{ "name": "agentgrid", "productName": "agentgrid", "type": "module", "main": "main.mjs" }
+JSON
+cat > "$APP/Contents/Resources/app/main.mjs" <<JS
+process.env.AGENTGRID_NODE ||= '$NODE';
+process.env.PATH = '$(dirname "$NODE")' + ':/opt/homebrew/bin:/usr/local/bin:' + (process.env.PATH || '/usr/bin:/bin');
+await import('$REPO/desktop/main.mjs');
+JS
+codesign --force --deep -s - "$APP" >/dev/null 2>&1
 echo "Made $APP. Open it from Spotlight (⌘ space, then agentgrid), or drag it to the Dock."
+echo "The first notification asks whether agentgrid may send them: allow it."

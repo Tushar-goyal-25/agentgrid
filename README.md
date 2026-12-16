@@ -51,7 +51,11 @@ From a clone: `npm install`, then `npm run app` (or `npm link` once, then
 
 No admin rights needed: `npm run make-app` puts `agentgrid.app` in your own
 `~/Applications` folder, so it opens from Spotlight or the Dock like any other app.
-(Only `npm link` needs admin rights where Node is installed system-wide.)
+(Only `npm link` needs admin rights where Node is installed system-wide.) Use this app
+for notifications: macOS refuses them to the plain Electron that `npm run app` runs,
+and lists this one as agentgrid in System Settings → Notifications. It reads
+agentgrid's code from the clone, so after a `git pull` just restart it; run
+`npm run make-app` again only when Electron itself was updated.
 
 ## Install
 
