@@ -107,6 +107,7 @@ export class App {
     this.live = null; // { id, name, pane } while a background agent is open live, full window
     this.warnedTwice = new Set(); // sessions already reported as open in two windows
     this.pointer = null; // { x, y, at }: where the mouse was last seen
+    this.mainId = null; // the agent in the main spot of main + side
     this.pasteBuf = null; // text of a paste still arriving
     this.quitArmed = 0; // when q was pressed with agents started here still running
     this.flashText = '';
@@ -821,7 +822,10 @@ export class App {
 
   relayout() {
     const areaH = Math.max(0, this.H - TOP);
-    this.layout = computeLayout(this.order.length, this.W, areaH, this.view, this.focusIndex(), this.pip);
+    // The main spot stays put until leader m moves it, or its agent goes away.
+    if (this.view === 'main' && !this.order.includes(this.mainId)) this.mainId = this.focusId;
+    const big = this.view === 'main' ? Math.max(0, this.order.indexOf(this.mainId)) : this.focusIndex();
+    this.layout = computeLayout(this.order.length, this.W, areaH, this.view, big, this.pip);
     this.order.forEach((id, i) => {
       const r = this.layout.rects[i];
       const { w: cols, h: rows } = this.inner(id, r);
@@ -850,8 +854,9 @@ export class App {
     if (!id || id === this.focusId || !this.sessions.has(id)) return;
     this.focusId = id;
     this.sel = null;
-    // In these two views the focused agent decides the geometry.
-    if (this.view !== 'grid') this.relayout();
+    // Full window shows the focused agent. Main + side keeps its main agent where it is:
+    // selecting or typing in a side tile does not move it (leader m does).
+    if (this.view === 'single') this.relayout();
     this.schedule();
   }
 
@@ -1098,6 +1103,12 @@ export class App {
       case 'g':
         return this.setView('grid');
       case 'm':
+        if (this.view === 'main' && this.focusId !== this.mainId) {
+          // Already in main + side: the selected agent takes the main spot.
+          this.mainId = this.focusId;
+          return this.relayout();
+        }
+        this.mainId = this.focusId;
         return this.setView('main');
       case ' ':
         return this.cycleView();
@@ -1542,7 +1553,7 @@ export class App {
       ['Remove a tile', `${L} x  hides the focused agent (${L} a brings it back); one you started is closed`],
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
       ['Full window', `${L} z, or click "full" on a tile ("tiles" brings the rest back)`],
-      ['Views', `${L} g  grid      ${L} m  main + side      ${L} space  cycle`],
+      ['Views', `${L} g  grid      ${L} m  main + side (again: selected agent to main)      ${L} space  cycle`],
       ['Sub-agents', `${L} s  the focused agent's sub-agents, here      ${L} b  back`],
       ['', `${L} S  the same, in another terminal window`],
       ['', 'or click "n sub-agents" on a tile'],

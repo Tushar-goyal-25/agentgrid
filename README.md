@@ -107,6 +107,7 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `w` | Next agent waiting for you |
 | `z` | One agent fills the window, again to go back |
 | `g` / `m` / space | Grid view / main + side view / cycle views |
+| `m` in main + side | The selected agent takes the main spot (selecting or typing in a side tile never moves it) |
 | `a` | Agent list: Enter goes to one, space shows or hides it |
 | `o` | Open a background agent live, or jump to a session's window |
 | `c` | Start any agent in a new tile |
