@@ -19,7 +19,8 @@
     "demo": "node bin/agentgrid.js --demo",
     "test": "node --test test/*.test.js",
     "smoke": "node test/smoke.mjs",
-    "app": "electron desktop/main.mjs"
+    "app": "electron desktop/main.mjs",
+    "make-app": "sh bin/make-app.sh"
   },
   "engines": {
     "node": ">=20"

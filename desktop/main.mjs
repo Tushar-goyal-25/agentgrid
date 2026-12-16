@@ -107,10 +107,20 @@ app.whenReady().then(() => {
     const cmd = process.env.AGENTGRID_SHOT_CMD;
     setTimeout(() => win?.webContents.send('command', cmd.startsWith('{') ? JSON.parse(cmd) : { t: cmd }), 5000);
   }
+  // Keys for a check run, pressed for real after the command: AGENTGRID_SHOT_KEYS=Down,Down
+  if (process.env.AGENTGRID_SHOT_KEYS) {
+    setTimeout(async () => {
+      for (const key of process.env.AGENTGRID_SHOT_KEYS.split(',')) {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }, 6500);
+  }
   if (process.env.AGENTGRID_SHOT) {
     setTimeout(async () => {
       const img = await win.webContents.capturePage();
-      if (process.env.AGENTGRID_SHOT_TEXT) (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT_TEXT, await win.webContents.executeJavaScript('document.querySelector("#modal").innerText'));
+      if (process.env.AGENTGRID_SHOT_TEXT) (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT_TEXT, await win.webContents.executeJavaScript('[...document.querySelectorAll("#modal .row")].findIndex(r=>r.classList.contains("cur")) + " " + document.querySelector("#modal .row.cur .name")?.textContent'));
       (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT, img.toPNG());
       app.quit();
     }, Number(process.env.AGENTGRID_SHOT_MS) || 9000);

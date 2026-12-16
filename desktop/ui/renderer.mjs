@@ -576,11 +576,10 @@ function drawList(focusSearch = false) {
       r.kind === 'running' ? (x.hidden ? 'Show' : 'Go to tile') : 'Open in a new tile',
     );
     row.append(dot, badge, main, action);
-    row.addEventListener('mouseenter', () => {
-      if (list.cursor === i) return;
-      rows.querySelector('.row.cur')?.classList.remove('cur');
-      row.classList.add('cur');
-      list.cursor = i;
+    // Only a mouse that moves takes the highlight: a row that appears under a resting
+    // pointer must not undo the arrow keys.
+    row.addEventListener('mousemove', () => {
+      if (list.cursor !== i) moveCursor(i);
     });
     row.addEventListener('click', () => pick(r));
     rows.append(row);
@@ -593,6 +592,15 @@ function drawList(focusSearch = false) {
     search.focus();
     search.setSelectionRange(search.value.length, search.value.length);
   }
+}
+
+/** Highlight another row, without redrawing the list. */
+function moveCursor(i) {
+  const rows = [...document.querySelectorAll('#modal .row')];
+  if (!rows.length) return;
+  list.cursor = Math.max(0, Math.min(rows.length - 1, i));
+  rows.forEach((r, k) => r.classList.toggle('cur', k === list.cursor));
+  rows[list.cursor].scrollIntoView({ block: 'nearest' });
 }
 
 function pick(r) {
@@ -624,9 +632,10 @@ document.addEventListener(
     if (!m.hidden && m.dataset.kind === 'list') {
       const n = list.rows.length;
       if (e.key === 'Escape') closeModal();
-      else if (e.key === 'ArrowDown') list.cursor = Math.min(n - 1, list.cursor + 1);
-      else if (e.key === 'ArrowUp') list.cursor = Math.max(0, list.cursor - 1);
-      else if (e.key === 'Enter') return void (e.preventDefault(), list.rows[list.cursor] && pick(list.rows[list.cursor]));
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        return moveCursor(list.cursor + (e.key === 'ArrowDown' ? 1 : -1));
+      } else if (e.key === 'Enter') return void (e.preventDefault(), list.rows[list.cursor] && pick(list.rows[list.cursor]));
       else if (e.key === 'Tab') {
         const order = ['all', 'claude', 'codex'];
         list.filter = order[(order.indexOf(list.filter) + (e.shiftKey ? 2 : 1)) % 3];

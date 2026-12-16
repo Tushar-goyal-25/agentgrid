@@ -40,6 +40,10 @@ From a clone: `npm install`, then `npm run app` (or `npm link` once, then
 `agentgrid-app` from anywhere). If Electron's download was skipped, run
 `node node_modules/electron/install.js`.
 
+No admin rights needed: `npm run make-app` puts `agentgrid.app` in your own
+`~/Applications` folder, so it opens from Spotlight or the Dock like any other app.
+(Only `npm link` needs admin rights where Node is installed system-wide.)
+
 ## Install
 
 ```sh
