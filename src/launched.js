@@ -59,7 +59,7 @@ export function withLaunched(base) {
       return session.launched ? null : (base?.children?.(session) ?? null);
     },
     /** Start `cmd` in a new tile. @returns the new session, or null for an empty command */
-    launch(cmd, cwd = process.cwd()) {
+    launch(cmd, cwd = process.cwd(), title = '') {
       const line = String(cmd || '').trim();
       if (!line) return null;
       const n = next++;
@@ -68,7 +68,7 @@ export function withLaunched(base) {
       used.set(program, twins + 1);
       const session = {
         id: `run-${n}`,
-        name: twins ? `${program} ${twins + 1}` : program,
+        name: title || (twins ? `${program} ${twins + 1}` : program),
         program,
         cmd: line,
         cwd,

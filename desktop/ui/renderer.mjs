@@ -67,11 +67,17 @@ function makeTile(s) {
   const name = el('span', 'name');
   const cwd = el('span', 'cwd');
   const status = el('span', 'status');
-  const zoom = el('button', '', 'Full');
+  const toMain = el('button', 'toMain', 'Make main');
+  const zoom = el('button', 'zoom', 'Full');
   const close = el('button', '', '✕');
+  toMain.title = 'Put this agent in the main spot (⌘⇧↩)';
+  toMain.addEventListener('click', (e) => {
+    e.stopPropagation();
+    makeMain(s.id);
+  });
   zoom.title = 'Fill the window (⌘↩)';
   close.title = 'Hide this tile, or close an agent started here (⌘W)';
-  head.append(num, name, cwd, status, zoom, close);
+  head.append(num, name, cwd, status, toMain, zoom, close);
   const body = el('div', 'body');
   const note = el('div', 'note');
   note.hidden = true;
@@ -94,7 +100,16 @@ function makeTile(s) {
   term.unicode.activeVersion = '11';
   term.open(body);
   // ⌘ keys belong to the app (switching tiles, views), never to the agent.
-  term.attachCustomKeyEventHandler((e) => !e.metaKey);
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.metaKey) return false;
+    // In a live Claude session, ← on an empty input line would leave for Claude's own
+    // agent list and change this tile's session. It opens agentgrid's list instead.
+    if (e.type === 'keydown' && e.key === 'ArrowLeft' && !e.shiftKey && !e.altKey && !e.ctrlKey && isLiveClaude(t.session) && promptEmpty(term)) {
+      openList();
+      return false;
+    }
+    return true;
+  });
 
   const t = { el: root, head, num, name, cwd, status, note, body, term, fit, opened: false, exited: false, session: s, over: null };
   term.onData((d) => {
@@ -148,6 +163,19 @@ function makeTile(s) {
   new ResizeObserver(() => fitTile(s.id)).observe(body);
   tiles.set(s.id, t);
   return t;
+}
+
+const isLiveClaude = (s) => s.kind === 'background' && !s.watch && !s.launched;
+
+/** True when a Claude session's input line (❯ just under a rule) has nothing typed. */
+function promptEmpty(term) {
+  const b = term.buffer.active;
+  const rows = [];
+  for (let y = 0; y < term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
+  for (let y = rows.length - 1; y > 0; y--) {
+    if (/^\s*❯/.test(rows[y]) && /^\s*─{6,}/.test(rows[y - 1])) return rows[y].replace(/^\s*❯/, '').trim() === '';
+  }
+  return false;
 }
 
 function fitTile(id) {
@@ -224,7 +252,9 @@ function paintTile(i, t) {
   t.cwd.textContent = [shortPath(s.cwd), s.launched ? 'started here' : s.sub ? `${s.sub} sub-agent${s.sub === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   t.status.className = `status ${s.status}`;
   t.status.textContent = `${MARK[s.status] || '·'} ${s.label}`;
-  t.el.querySelector('.head button').textContent = state.view === 'single' ? 'Tiles' : 'Full';
+  t.el.querySelector('.head .zoom').textContent = state.view === 'single' ? 'Tiles' : 'Full';
+  // Main + side: each side tile can take the main spot.
+  t.el.querySelector('.head .toMain').hidden = !(state.view === 'main' && s.id !== state.mainId);
   updateNote(t);
 }
 
@@ -322,6 +352,13 @@ function setView(view) {
   setFocus(state.focusId);
 }
 
+function makeMain(id = state.focusId) {
+  if (state.view !== 'main') setView('main');
+  state.mainId = id;
+  render();
+  setFocus(id);
+}
+
 function toggleZoom() {
   setView(state.view === 'single' ? state.lastTiled : 'single');
 }
@@ -401,6 +438,12 @@ api.onHost((msg) => {
     t.body.append(t.over);
   } else if (msg.t === 'flash') {
     flash(msg.text);
+  } else if (msg.t === 'history') {
+    list.history = msg.list;
+    if (!$('#modal').hidden && $('#modal').dataset.kind === 'list') drawList();
+  } else if (msg.t === 'goto') {
+    if (tiles.has(msg.id) && !msg.later) goTo(msg.id);
+    else pendingFocus = msg.id;
   }
 });
 
@@ -440,46 +483,127 @@ function openLaunch() {
   });
 }
 
-let listCursor = 0;
+// ─────────────────────────────── the agent list ───────────────────────────────
+// Running sessions first, then every past one, Claude Code and Codex together. A running
+// one goes to its tile; a past one opens again in a new tile, in its own folder.
+
+const list = { cursor: 0, filter: 'all', query: '', history: [], rows: [] };
+
 function openList() {
   const m = $('#modal');
   m.dataset.kind = 'list';
-  listCursor = Math.max(0, state.all.findIndex((s) => s.id === state.focusId));
   m.hidden = false;
-  drawList();
+  list.query = '';
+  list.cursor = 0;
+  api.send({ t: 'history' });
+  drawList(true);
 }
 
-function drawList() {
+const ago = (ms) => {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 86400 * 7) return `${Math.round(s / 86400)} d ago`;
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+};
+
+function listRows() {
+  const q = list.query.trim().toLowerCase();
+  const toolOf = (x) => (String(x.id).startsWith('codex-') || x.tool === 'codex' ? 'codex' : x.launched ? 'other' : 'claude');
+  const match = (x) =>
+    (list.filter === 'all' || toolOf(x) === list.filter) &&
+    (!q || `${x.name} ${x.cwd} ${x.prompt || ''}`.toLowerCase().includes(q));
+  const running = state.all.filter(match).map((s) => ({ kind: 'running', s, tool: toolOf(s) }));
+  const open = new Set(state.all.map((s) => s.sessionId || s.id));
+  const past = list.history
+    .filter((h) => !h.tileId && !open.has(h.sessionId) && match(h))
+    .map((h) => ({ kind: 'past', h, tool: h.tool }));
+  return [...running, ...past];
+}
+
+function drawList(focusSearch = false) {
   const m = $('#modal');
+  const keep = m.querySelector('.search');
+  const hadFocus = keep && document.activeElement === keep;
   m.replaceChildren();
-  const d = el('div', 'dialog');
-  const shownCount = state.all.filter((s) => !s.hidden).length;
-  d.append(el('h2', '', `Agents · ${shownCount} of ${state.all.length} shown`));
-  const rows = el('div', 'rows');
-  state.all.forEach((s, i) => {
-    const row = el('div', `row${i === listCursor ? ' cur' : ''}`);
-    const box = el('input');
-    box.type = 'checkbox';
-    box.checked = !s.hidden;
-    box.title = 'Show or hide its tile';
-    box.addEventListener('click', (e) => {
-      e.stopPropagation();
-      api.send({ t: 'show', id: s.id, shown: box.checked });
+  const d = el('div', 'dialog agents');
+  const top = el('div', 'agentsTop');
+  const search = el('input', 'search');
+  search.type = 'text';
+  search.placeholder = 'Search sessions by name, folder or first message';
+  search.value = list.query;
+  search.addEventListener('input', () => {
+    list.query = search.value;
+    list.cursor = 0;
+    drawList();
+  });
+  const filters = el('div', 'filters');
+  for (const [key, label] of [['all', 'All'], ['claude', 'Claude'], ['codex', 'Codex']]) {
+    const b = el('button', list.filter === key ? 'on' : '', label);
+    b.addEventListener('click', () => {
+      list.filter = key;
+      list.cursor = 0;
+      drawList();
     });
+    filters.append(b);
+  }
+  top.append(search, filters);
+  d.append(top);
+
+  list.rows = listRows();
+  list.cursor = Math.min(list.cursor, Math.max(0, list.rows.length - 1));
+  const rows = el('div', 'rows');
+  let section = '';
+  list.rows.forEach((r, i) => {
+    const title = r.kind === 'running' ? 'Running' : 'History';
+    if (title !== section) {
+      section = title;
+      rows.append(el('div', 'section', title === 'History' && !list.history.length ? 'History · loading…' : title));
+    }
+    const row = el('div', `row${i === list.cursor ? ' cur' : ''}`);
+    const x = r.kind === 'running' ? r.s : r.h;
     const dot = el('span', 'dot');
-    dot.style.background = STATE_COLORS[s.status] ?? colorOf(s.id);
-    const kind = s.launched ? 'started here' : s.id.startsWith('codex-') ? 'Codex' : s.kind === 'background' ? 'Claude background' : 'Claude Code';
-    row.append(box, dot, el('span', 'name', s.name), el('span', 'kind', `${kind} · ${s.label}`), el('span', 'cwd', shortPath(s.cwd)));
-    row.addEventListener('click', () => goTo(s.id));
+    dot.style.background = r.kind === 'running' ? (STATE_COLORS[x.status] ?? colorOf(x.id)) : '#3a3a44';
+    const badge = el('span', `badge ${r.tool}`, r.tool === 'codex' ? 'Codex' : r.tool === 'claude' ? 'Claude' : 'Started here');
+    const main = el('div', 'rowMain');
+    main.append(el('div', 'name', x.name));
+    const sub = el('div', 'meta', [shortPath(x.cwd), r.kind === 'running' ? x.label : ago(x.updatedAt)].filter(Boolean).join('  ·  '));
+    main.append(sub);
+    const action = el(
+      'span',
+      'action',
+      r.kind === 'running' ? (x.hidden ? 'Show' : 'Go to tile') : 'Open in a new tile',
+    );
+    row.append(dot, badge, main, action);
+    row.addEventListener('mouseenter', () => {
+      if (list.cursor === i) return;
+      rows.querySelector('.row.cur')?.classList.remove('cur');
+      row.classList.add('cur');
+      list.cursor = i;
+    });
+    row.addEventListener('click', () => pick(r));
     rows.append(row);
   });
-  d.append(rows, el('div', 'hint', '↑↓ move · Enter or click goes to it · Space shows or hides · Esc closes. Claude\'s own agent list: + New, then "claude agents".'));
+  if (!list.rows.length) rows.append(el('div', 'none', list.query ? 'Nothing matches.' : 'No sessions yet.'));
+  d.append(rows, el('div', 'hint', 'Type to search · ↑↓ and Enter, or click · Tab switches All / Claude / Codex · Esc closes'));
   m.append(d);
+  rows.querySelector('.row.cur')?.scrollIntoView({ block: 'nearest' });
+  if (focusSearch || hadFocus || !keep) {
+    search.focus();
+    search.setSelectionRange(search.value.length, search.value.length);
+  }
+}
+
+function pick(r) {
+  closeModal();
+  if (r.kind === 'running') return goTo(r.s.id);
+  api.send({ t: 'resume', tool: r.h.tool, sessionId: r.h.sessionId, cwd: r.h.cwd, name: r.h.name });
+  flash(`Opening ${r.h.name}…`);
 }
 
 function goTo(id) {
   const s = state.all.find((x) => x.id === id);
-  closeModal();
   if (!s) return;
   if (s.hidden) {
     api.send({ t: 'show', id, shown: true });
@@ -498,15 +622,16 @@ document.addEventListener(
   (e) => {
     const m = $('#modal');
     if (!m.hidden && m.dataset.kind === 'list') {
-      const n = state.all.length;
+      const n = list.rows.length;
       if (e.key === 'Escape') closeModal();
-      else if (e.key === 'ArrowDown') listCursor = Math.min(n - 1, listCursor + 1);
-      else if (e.key === 'ArrowUp') listCursor = Math.max(0, listCursor - 1);
-      else if (e.key === 'Enter') return void (e.preventDefault(), goTo(state.all[listCursor]?.id));
-      else if (e.key === ' ') {
-        const s = state.all[listCursor];
-        if (s) api.send({ t: 'show', id: s.id, shown: s.hidden });
-      } else return;
+      else if (e.key === 'ArrowDown') list.cursor = Math.min(n - 1, list.cursor + 1);
+      else if (e.key === 'ArrowUp') list.cursor = Math.max(0, list.cursor - 1);
+      else if (e.key === 'Enter') return void (e.preventDefault(), list.rows[list.cursor] && pick(list.rows[list.cursor]));
+      else if (e.key === 'Tab') {
+        const order = ['all', 'claude', 'codex'];
+        list.filter = order[(order.indexOf(list.filter) + (e.shiftKey ? 2 : 1)) % 3];
+        list.cursor = 0;
+      } else return; // typing goes to the search box
       e.preventDefault();
       return drawList();
     }
@@ -532,11 +657,7 @@ api.onCommand((c) => {
   else if (c.t === 'cycle') cycle(c.step);
   else if (c.t === 'view') setView(c.view);
   else if (c.t === 'zoom') toggleZoom();
-  else if (c.t === 'toMain') {
-    if (state.view !== 'main') setView('main');
-    state.mainId = state.focusId;
-    render();
-  } else if (c.t === 'pip') {
+  else if (c.t === 'toMain') makeMain(); else if (c.t === 'pip') {
     state.pip = !state.pip;
     localStorage.setItem('pip', state.pip ? '1' : '0');
     render();

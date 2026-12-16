@@ -95,14 +95,22 @@ app.whenReady().then(() => {
     backgroundColor: '#16161a',
     title: 'agentgrid',
     titleBarStyle: 'hiddenInset',
+    // A check run (AGENTGRID_SHOT) draws without putting a window on screen.
+    show: !process.env.AGENTGRID_SHOT,
+    paintWhenInitiallyHidden: true,
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: false },
   });
   win.loadFile(path.join(HERE, 'ui', 'index.html'));
   // For checking the window without a person: AGENTGRID_SHOT=<file.png> saves what it
   // shows after a few seconds, then quits.
+  if (process.env.AGENTGRID_SHOT_CMD) {
+    const cmd = process.env.AGENTGRID_SHOT_CMD;
+    setTimeout(() => win?.webContents.send('command', cmd.startsWith('{') ? JSON.parse(cmd) : { t: cmd }), 5000);
+  }
   if (process.env.AGENTGRID_SHOT) {
     setTimeout(async () => {
       const img = await win.webContents.capturePage();
+      if (process.env.AGENTGRID_SHOT_TEXT) (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT_TEXT, await win.webContents.executeJavaScript('document.querySelector("#modal").innerText'));
       (await import('node:fs')).writeFileSync(process.env.AGENTGRID_SHOT, img.toPNG());
       app.quit();
     }, Number(process.env.AGENTGRID_SHOT_MS) || 9000);

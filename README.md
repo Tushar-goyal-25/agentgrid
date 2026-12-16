@@ -24,9 +24,9 @@ the tile you are in; the app's own keys all use ⌘.
 | ⌘1 to ⌘9, or a click | That tile |
 | ⌘ arrows, ⌘[ ⌘] | The tile in that direction, previous / next |
 | ⌘G / ⌘⇧M / ⌘↩ | Grid / main + side / full window |
-| ⌘⇧↩ | The selected agent to the main spot |
+| ⌘⇧↩, or Make main on a side tile | That agent to the main spot of main + side |
 | ⌘T | Start an agent (claude, codex, claude --resume, a shell, anything) |
-| ⌘L | Every agent: go to one, show or hide its tile |
+| ⌘L, or ← on an empty Claude input line | Every session, running and past, Claude and Codex: search, go to one, or open a past one in a new tile |
 | ⌘W | Hide the tile (an agent started here is closed) |
 | ⌘E | Blank tile for a picture-in-picture video |
 | ⌘+ / ⌘- | Bigger / smaller text |

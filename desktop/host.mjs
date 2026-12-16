@@ -15,6 +15,7 @@ import { codexProvider } from '../src/codex.js';
 import { mergeProviders } from '../src/providers.js';
 import { withLaunched } from '../src/launched.js';
 import { attachedElsewhere, focusProcess } from '../src/focus.js';
+import { history, resumeCommand } from '../src/history.js';
 
 const POLL_MS = 2000;
 const HIDDEN_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'agentgrid', 'hidden.json');
@@ -52,6 +53,7 @@ function describe(s, hidden) {
   const st = statusOf(s);
   return {
     id: s.id,
+    sessionId: s.sessionId || (String(s.id).startsWith('codex-') ? String(s.id).slice(6) : ''),
     name: s.name || s.id,
     cwd: s.cwd || '',
     kind: s.kind || '',
@@ -177,6 +179,27 @@ const handlers = {
     else hidden.add(id);
     saveHidden(hidden);
     poll();
+  },
+  history() {
+    // Each past session, and the tile it already has when it is running.
+    const running = new Map();
+    for (const s of sessions.values()) {
+      if (s.sessionId) running.set(s.sessionId, s.id);
+      if (String(s.id).startsWith('codex-')) running.set(String(s.id).slice(6), s.id);
+    }
+    const list = history().map((e) => ({ ...e, tileId: running.get(e.sessionId) || null }));
+    out({ t: 'history', list });
+  },
+  resume({ tool, sessionId, cwd, name }) {
+    const running = [...sessions.values()].find((s) => s.sessionId === sessionId || s.id === `codex-${sessionId}`);
+    if (running) return out({ t: 'goto', id: running.id });
+    const where = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
+    const s = provider.launch(resumeCommand({ tool, sessionId }), where, name);
+    if (s) {
+      out({ t: 'goto', id: s.id, later: true });
+      poll();
+    }
+    if (where !== cwd && cwd) out({ t: 'flash', text: `${cwd} is gone: opened in your home folder` });
   },
   async send({ id, text }) {
     const s = sessions.get(id);

@@ -46,7 +46,7 @@ function dayDirs(root, now) {
 const infoCache = new Map();
 
 /** The folder and the first real prompt of a session, from the start of its log. */
-function sessionInfo(file) {
+export function sessionInfo(file) {
   const known = infoCache.get(file);
   if (known) return known;
   let head = '';
