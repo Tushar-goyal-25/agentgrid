@@ -192,16 +192,16 @@ const subTiles = (lines) => (lines.slice(1).join('\n').match(SUB_TITLE) || []).l
   const g = launch(['--demo', '3', '--window-cmd', `echo {cmd} >> ${log}; true`], 200, 56);
   let lines = await g.until((l) => tiles(l) === 3 && l.some((x) => x.includes('7 sub-agents')), 'a sub-agent count on the third tile');
 
-  // Leader 3, leader s: the third agent's sub-agents are asked for in another window.
-  g.send(`${LEADER}3${LEADER}s`);
+  // Leader 3, leader S: the third agent's sub-agents are asked for in another window.
+  g.send(`${LEADER}3${LEADER}S`);
   await g.until(() => fs.existsSync(log), 'the request for a sub-agent window');
   const asked = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(asked.length, 1);
   assert.match(asked[0], /--subagents demo-03 /);
   assert.doesNotMatch(asked[0], /--auto-close/, 'a window you asked for stays until you close it');
 
-  // Leader S shows them in this window instead: seven tiles in one window.
-  g.send(`${LEADER}S`);
+  // Leader s (or a click on "7 sub-agents") shows them in this window: seven tiles in one window.
+  g.send(`${LEADER}s`);
   lines = await g.until(
     (l) => /sub-agents of upgrade-test-runner/.test(l[0]) && subTiles(l) === 7,
     'seven sub-agent tiles in one window',

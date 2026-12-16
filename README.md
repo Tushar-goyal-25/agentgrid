@@ -112,7 +112,7 @@ The command key is `ctrl-\` unless you pass `--leader`. Press it, then:
 | `c` | Start any agent in a new tile |
 | `x` | Close an agent you started here |
 | `e` | Blank tile on or off |
-| `s` / `S` | Focused agent's sub-agents, in another window / in this one |
+| `s` / `S` | Focused agent's sub-agents, in this window / in another one |
 | `b` | Back from sub-agents |
 | `]` / `[` | Next / previous window of agents |
 | `u` / `d` | Scroll back / forward |

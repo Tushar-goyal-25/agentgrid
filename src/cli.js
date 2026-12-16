@@ -58,7 +58,7 @@ Inside the grid
   aider, a shell) in a new tile.
   Shift+arrows or a click switches agent. "full" on a tile makes it fill the window.
   The command key (ctrl-\\ unless changed) followed by ? lists every key; followed
-  by s it opens the focused agent's sub-agents; followed by q it quits. Quitting
+  by s it shows the focused agent's sub-agents (b comes back); followed by q it quits. Quitting
   only closes the view: Claude Code background agents keep running.
 `;
 
@@ -282,6 +282,7 @@ export function main(argv) {
   const app = new App({
     provider,
     hidden: o.demo ? [] : loadHidden(),
+    readHidden: o.demo ? undefined : loadHidden,
     onHidden: o.demo ? undefined : saveHidden,
     leader,
     view: o.view,

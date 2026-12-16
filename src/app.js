@@ -8,7 +8,7 @@ import { renderBufferRow } from './render.js';
 import { statusOf } from './sessions.js';
 import { copyToClipboard } from './clipboard.js';
 import { canOpenWindows, openWindow } from './windows.js';
-import { attachedElsewhere, focusTty, ttyOf } from './focus.js';
+import { attachedElsewhere, focusProcess } from './focus.js';
 import { clean, fit, strWidth, truncate } from './util.js';
 
 const TOP = 1; // rows taken by the top bar
@@ -244,16 +244,21 @@ export class App {
     // or Codex: keep its own tile and drop the second, watched copy.
     const started = everyone.filter((s) => s.launched);
     const pids = new Set(started.map((s) => this.panes.get(s.id)?.proc?.pid).filter(Boolean).map(String));
-    const codexHere = started.filter((s) => s.program === 'codex');
-    everyone = everyone.filter((s) => {
-      if (s.launched) return true;
-      if (s.pid && pids.has(String(s.pid))) return false;
-      if (String(s.id).startsWith('codex-')) {
-        const at = Number(s.startedAt) || 0;
-        return !codexHere.some((l) => l.cwd === s.cwd && at >= Math.floor(Number(l.startedAt) / 1000) - 5000);
-      }
-      return true;
-    });
+    // A Codex started here is matched to the one session that began in its folder within
+    // seconds of it; any other Codex session there is somebody else's and keeps its tile.
+    const twins = new Set();
+    for (const l of started.filter((x) => x.program === 'codex')) {
+      const launchedAt = Math.floor(Number(l.startedAt) / 1000);
+      const match = everyone.find(
+        (s) =>
+          String(s.id).startsWith('codex-') &&
+          !twins.has(s.id) &&
+          s.cwd === l.cwd &&
+          Math.abs((Number(s.startedAt) || 0) - launchedAt) < 15000,
+      );
+      if (match) twins.add(match.id);
+    }
+    everyone = everyone.filter((s) => s.launched || !(twins.has(s.id) || (s.pid && pids.has(String(s.pid)))));
     this.everyone = everyone;
     for (const s of everyone) {
       if (s.copies > 1 && !this.warnedTwice.has(s.id)) {
@@ -357,6 +362,17 @@ export class App {
     return Math.max(1, Math.ceil((this.all.length - own) / this.shareFor(this.perWindow, own)));
   }
 
+  /**
+   * Pass an agent's bell on, at most once every few seconds: with several agents each
+   * ringing, a terminal with a visual bell would otherwise flash over and over.
+   */
+  bell() {
+    const now = Date.now();
+    if (now - (this.lastBell || 0) < 5000) return;
+    this.lastBell = now;
+    this.stdout.write('\x07');
+  }
+
   // ───────────────────────────── talking to agents ─────────────────────────────
 
   /** How a message typed in a tile reaches its agent: 'queue', 'live', or not at all. */
@@ -381,7 +397,9 @@ export class App {
     while (data) {
       const [key, rest] = takeKey(data);
       data = rest;
-      if (key === 'enter') {
+      if (key === 'enter' && this.pasting) {
+        if (!draft.endsWith(' ')) draft += ' '; // a pasted line break joins the lines
+      } else if (key === 'enter') {
         const text = draft.trim();
         draft = '';
         if (text) void this.deliver(s, text);
@@ -408,9 +426,9 @@ export class App {
   /** Bring the terminal window a session runs in to the front. */
   async jumpTo(s) {
     const name = truncate(clean(s.name), 28);
-    const tty = s.pid ? await ttyOf(s.pid) : null;
+    const { ok, tty } = s.pid ? await focusProcess(s.pid) : { ok: false, tty: null };
     if (this.stopped) return;
-    if (tty && (await focusTty(tty))) this.flash(`Switched to ${name}'s window`);
+    if (ok) this.flash(`Switched to ${name}'s window`);
     else this.flash(tty ? `${name} runs in the terminal on ${tty}: type there` : `${name} runs in a window of its own: type there`, 5000);
   }
 
@@ -433,11 +451,11 @@ export class App {
     if (this.stopped || this.live) return;
     if (other) {
       if (text) this.drafts.set(s.id, text); // not sent: keep it in the box
-      const moved = await focusTty(other.tty);
+      const { ok, tty } = await focusProcess(other.pid);
       this.flash(
-        moved
+        ok
           ? `${name} is already open in another window: switched to it`
-          : `${name} is already open in another window (${other.tty}): close it there first`,
+          : `${name} is already open in another window${tty ? ` (${tty})` : ''}: close it there first`,
         6000,
       );
       return;
@@ -448,7 +466,7 @@ export class App {
       cols: Math.max(2, this.W - 2),
       rows: Math.max(1, this.H - TOP - 2),
       onDirty: () => this.schedule(),
-      onBell: () => this.stdout.write('\x07'),
+      onBell: () => this.bell(),
     });
     this.live = { id: s.id, name: clean(s.name), pane, timer: null };
     if (text) {
@@ -678,7 +696,7 @@ export class App {
    * Show the agents an agent started for itself: in another window, or in this one
    * when `here` is set or no window can be opened.
    */
-  async openSub(session, here = false) {
+  async openSub(session, here = true) {
     if (!session) return;
     const name = truncate(clean(session.name), 28);
     const child = this.provider.children?.(session);
@@ -698,7 +716,7 @@ export class App {
     // Showing them here replaces every tile, and an agent started here does not survive
     // losing its tile: it would stop now and start over on the way back.
     if (this.all.some((s) => s.launched)) {
-      this.flash(`Close the agents started here (${this.leader.label} x) to show sub-agents in this window`, 6000);
+      this.flash(`Close the agents started here (${this.leader.label} x) to show sub-agents here, or ${this.leader.label} S for another window`, 6000);
       return;
     }
     this.stack.push({
@@ -795,7 +813,7 @@ export class App {
             cols,
             rows,
             onDirty: () => this.schedule(),
-            onBell: () => this.stdout.write('\x07'),
+            onBell: () => this.bell(),
           }),
         );
       }
@@ -917,7 +935,9 @@ export class App {
       } else if (ev.type === 'shift-arrow') {
         this.focusDir(ev.dir);
       } else if (ev.type === 'paste-start' || ev.type === 'paste-end') {
-        const pane = this.focused();
+        // Inside a paste, Enter is part of the text, not "send".
+        this.pasting = ev.type === 'paste-start';
+        const pane = this.live ? this.live.pane : this.focused();
         if (pane && !pane.exited && pane.term.modes.bracketedPasteMode) pane.write(ev.raw);
       } else if (ev.type === 'data') {
         this.send(ev.data);
@@ -1007,9 +1027,9 @@ export class App {
       case '[':
         return this.pages > 1 ? this.setPage(this.page - 1) : this.flash('There is only one window of agents');
       case 's':
-        return void this.openSub(this.sessions.get(this.focusId));
-      case 'S':
         return void this.openSub(this.sessions.get(this.focusId), true);
+      case 'S':
+        return void this.openSub(this.sessions.get(this.focusId), false);
       case 'a':
         return this.openPicker();
       case 'o':
@@ -1444,8 +1464,8 @@ export class App {
       ['Blank tile', `${L} e  empty tile for a PiP video (--pip)`],
       ['Full window', `${L} z, or click "full" on a tile ("tiles" brings the rest back)`],
       ['Views', `${L} g  grid      ${L} m  main + side      ${L} space  cycle`],
-      ['Sub-agents', `${L} s  the focused agent's sub-agents, in another window`],
-      ['', `${L} S  the same, in this window      ${L} b  back`],
+      ['Sub-agents', `${L} s  the focused agent's sub-agents, here      ${L} b  back`],
+      ['', `${L} S  the same, in another terminal window`],
       ['', 'or click "n sub-agents" on a tile'],
       ['Windows', `${L} ]  next      ${L} [  previous`],
       ['Scroll back', `mouse wheel · ${L} u / d`],

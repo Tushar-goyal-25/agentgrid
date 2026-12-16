@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { withLaunched, nameFor } from '../src/launched.js';
+import { withLaunched, nameFor, shellLine } from '../src/launched.js';
 
 const claude = (list, fail = false) => ({
   empty: ['none'],
@@ -52,4 +52,12 @@ test('a tile is named after the program, not its path or env settings', () => {
   assert.equal(nameFor('/opt/homebrew/bin/gemini -p hi'), 'gemini');
   assert.equal(nameFor('FOO=1 npx aider --yes'), 'aider');
   assert.equal(nameFor('codex resume --last'), 'codex resume');
+});
+
+test('only a single plain command is exec\'d; anything more runs as typed', () => {
+  assert.equal(shellLine('codex --model o4'), 'exec codex --model o4');
+  assert.equal(shellLine('cd ~/api && codex'), 'cd ~/api && codex');
+  assert.equal(shellLine('FOO=1 codex'), 'FOO=1 codex');
+  assert.equal(shellLine('gemini | tee log'), 'gemini | tee log');
+  assert.equal(shellLine('cd api'), 'cd api');
 });

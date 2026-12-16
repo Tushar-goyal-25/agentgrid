@@ -12,21 +12,33 @@ import { short } from './transcript.js';
 const VIEWER = fileURLToPath(new URL('./watch-view.js', import.meta.url));
 // Quiet for longer than this and a session is taken to be closed.
 export const ACTIVE_MS = 15 * 60 * 1000;
-// How many days of folders to look through: a session can run past midnight.
-const DAYS = 2;
+// How often to look for new day folders; the files in them are checked on every poll.
+const RESCAN_MS = 30 * 1000;
 
 function codexHome() {
   return process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 }
 
-/** The recent day folders, newest first: sessions/YYYY/MM/DD. */
-function recentDayDirs(root, now) {
+const dirScan = new Map(); // root -> { at, dirs }
+
+/**
+ * Every day folder, sessions/YYYY/MM/DD. Not only recent ones: a resumed session keeps
+ * writing to its log in the folder of the day it began.
+ */
+function dayDirs(root, now) {
+  const known = dirScan.get(root);
+  if (known && now - known.at < RESCAN_MS) return known.dirs;
   const dirs = [];
-  for (let d = 0; d < DAYS; d++) {
-    const t = new Date(now - d * 86400000);
-    const ymd = [String(t.getFullYear()), String(t.getMonth() + 1).padStart(2, '0'), String(t.getDate()).padStart(2, '0')];
-    dirs.push(path.join(root, 'sessions', ...ymd));
-  }
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir).filter((n) => /^\d+$/.test(n));
+    } catch {
+      return [];
+    }
+  };
+  const top = path.join(root, 'sessions');
+  for (const y of list(top)) for (const m of list(path.join(top, y))) for (const d of list(path.join(top, y, m))) dirs.push(path.join(top, y, m, d));
+  dirScan.set(root, { at: now, dirs });
   return dirs;
 }
 
@@ -76,7 +88,7 @@ export function codexProvider({ root = codexHome(), activeMs = ACTIVE_MS, cwd, c
       const out = [];
       // Compared with the absolute folder each session records.
       const within = cwd ? path.resolve(cwd).replace(/\/+$/, '') || '/' : '';
-      for (const dir of recentDayDirs(root, now)) {
+      for (const dir of dayDirs(root, now)) {
         let names;
         try {
           names = fs.readdirSync(dir);
@@ -122,7 +134,7 @@ export function codexProvider({ root = codexHome(), activeMs = ACTIVE_MS, cwd, c
     send(session, text) {
       const thread = String(session.id).replace(/^codex-/, '');
       return new Promise((resolve) => {
-        execFile(codexBin, ['queue', '--thread', thread, '--message', text, '--resume'], { timeout: 20000 }, (err) =>
+        execFile(codexBin, ['queue', '--thread', thread, `--message=${text}`, '--resume'], { timeout: 20000 }, (err) =>
           resolve(!err),
         );
       });

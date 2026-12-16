@@ -8,6 +8,8 @@ const ps = [
   '  103 ttys005  claude attach 46ea33f6',
   '  104 ??       /usr/local/bin/claude attach "f05 permissions"',
   '  105 ttys007  vim claude attach cd7ea3c2.txt',
+  '  106 ttys008  /Users/me/bin/claude-nightly attach aa11bb22',
+  '  107 ttys009  node /opt/lib/claude-code/cli.js attach cc33dd44',
 ].join('\n');
 
 test('finds the terminal a session is already open in, leaving out our own', () => {
@@ -16,4 +18,21 @@ test('finds the terminal a session is already open in, leaving out our own', () 
   assert.equal(findAttached(ps, 'cd7ea3c2', [101]), null, 'our own live view is not "another window"');
   assert.equal(findAttached(ps, 'deadbeef'), null);
   assert.equal(findAttached(ps, 'cd7ea3c2.txt'), null, 'only real attach commands count');
+  assert.deepEqual(findAttached(ps, 'aa11bb22'), { pid: 106, tty: 'ttys008' }, 'a claude program under another name');
+  assert.deepEqual(findAttached(ps, 'cc33dd44'), { pid: 107, tty: 'ttys009' }, 'claude run by node');
+});
+
+test('the window to bring forward is found by walking up from the process showing the session', async () => {
+  const { ttysUp } = await import('../src/focus.js');
+  // Terminal tab ttys050 runs zsh, which runs agentgrid, whose tile runs `claude attach`
+  // on a terminal of agentgrid's own (ttys058), which is no window at all.
+  const table = [
+    '33983     1 ttys050  -zsh',
+    '34446 33983 ttys050  node bin/agentgrid.js',
+    '34468 34446 ttys058  claude attach 97e9b6f1',
+    '50000     1 ??       claude daemon',
+  ].join('\n');
+  assert.deepEqual(ttysUp(table, 34468), ['ttys058', 'ttys050'], 'its own terminal first, then the window it lives in');
+  assert.deepEqual(ttysUp(table, 50000), [], 'a process with no terminal has no window');
+  assert.deepEqual(ttysUp(table, 99999), []);
 });

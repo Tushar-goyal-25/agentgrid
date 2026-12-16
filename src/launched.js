@@ -10,6 +10,17 @@ const WRAPPERS = new Set(['npx', 'pnpx', 'bunx', 'uvx', 'env', 'exec', 'nohup', 
 // Programs whose first argument says what kind of session it is.
 const SUBCOMMANDS = new Set(['resume', 'fork', 'exec', 'review', 'chat', 'continue']);
 
+/**
+ * The line handed to the shell. A single plain command is exec'd, so the program keeps
+ * the tile's own process id (how a session Claude Code also reports is told apart).
+ * Anything more (`cd x && codex`, `FOO=1 codex`, pipes) runs as typed.
+ */
+export function shellLine(cmd) {
+  const simple = /^[A-Za-z0-9_./~+-]+(\s|$)/.test(cmd) && !/[;&|<>()$`\\]/.test(cmd);
+  const builtin = /^(cd|export|source|\.|set|alias|eval|exec)(\s|$)/.test(cmd);
+  return simple && !builtin ? `exec ${cmd}` : cmd;
+}
+
 /** A short tile name for a command line: `codex resume --last` -> `codex resume`. */
 export function nameFor(cmd) {
   const words = String(cmd).trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
@@ -41,7 +52,7 @@ export function withLaunched(base) {
       return sortSessions([...found, ...started.map((s) => ({ ...s }))]);
     },
     command(session) {
-      if (session.launched) return { file: process.env.AGENTGRID_SHELL || SHELL, args: ['-c', `exec ${session.cmd}`] };
+      if (session.launched) return { file: process.env.AGENTGRID_SHELL || SHELL, args: ['-c', shellLine(session.cmd)] };
       return base.command(session);
     },
     children(session) {

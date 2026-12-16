@@ -20,8 +20,13 @@ export function findAttached(psText, id, exclude = []) {
     const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!m) continue;
     const words = m[3].trim().split(/\s+/);
-    // `claude attach <id>`, with claude as the program running (not an argument to another).
-    if (!/(^|\/)claude$/.test(words[0]) || words[1] !== 'attach' || words[2] !== id) continue;
+    // `<claude> attach <id>`, with a claude program running it: claude, claude-nightly,
+    // or `node …/claude-code/cli.js`. Not a file that happens to have the words in it.
+    const at = words.indexOf('attach');
+    if (at < 1 || words[at + 1] !== id) continue;
+    const runner = words.slice(0, at).map((w) => w.split('/').pop());
+    const viaNode = /^(node|bun)$/.test(runner[0] || '') && words.slice(1, at).some((w) => /claude/.test(w));
+    if (!/claude/.test(runner[0] || '') && !viaNode) continue;
     const pid = Number(m[1]);
     if (exclude.includes(pid)) continue;
     return { pid, tty: m[2] };
@@ -35,11 +40,33 @@ export async function attachedElsewhere(id, exclude = []) {
   return out ? findAttached(out, id, exclude) : null;
 }
 
-/** The terminal a process runs in, like ttys003, or null. */
-export async function ttyOf(pid) {
-  const out = await run('ps', ['-o', 'tty=', '-p', String(pid)]);
-  const tty = out?.trim();
-  return tty && tty !== '??' ? tty : null;
+/**
+ * The terminals a process and its parents run in, nearest first, from
+ * `ps -axo pid=,ppid=,tty=`. A session shown in an agentgrid tile runs on a terminal
+ * of agentgrid's own; the window to bring forward is further up, where agentgrid runs.
+ */
+export function ttysUp(psText, pid) {
+  const procs = new Map();
+  for (const line of String(psText).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), tty: m[3] });
+  }
+  const ttys = [];
+  for (let at = Number(pid), hops = 0; procs.has(at) && hops < 64; hops++) {
+    const { ppid, tty } = procs.get(at);
+    if (tty !== '??' && !ttys.includes(tty)) ttys.push(tty);
+    if (ppid === at || ppid <= 1) break;
+    at = ppid;
+  }
+  return ttys;
+}
+
+/** Bring forward the window a process runs in, looking up through its parents. */
+export async function focusProcess(pid) {
+  const table = await run('ps', ['-axo', 'pid=,ppid=,tty=']);
+  const ttys = table ? ttysUp(table, pid) : [];
+  for (const tty of ttys) if (await focusTty(tty)) return { ok: true, tty };
+  return { ok: false, tty: ttys[ttys.length - 1] || null };
 }
 
 const TERMINAL = `on run argv

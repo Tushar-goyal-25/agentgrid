@@ -46,3 +46,14 @@ test('Codex sessions written to lately get a tile, named by their first prompt',
 test('no Codex folder means no Codex tiles, and no error', async () => {
   assert.deepEqual(await codexProvider({ root: '/nonexistent/codex' }).list(), []);
 });
+
+test('a resumed session is found in the folder of the day it began', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentgrid-codex-'));
+  const day = path.join(root, 'sessions', '2025', '01', '09');
+  fs.mkdirSync(day, { recursive: true });
+  const file = path.join(day, 'rollout-2025-01-09T10-00-00-01a1f438-aaaa-76a3-a245-63b61254ab99.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { cwd: '/w' } }) + '\n');
+  const list = await codexProvider({ root }).list();
+  assert.equal(list.length, 1, 'written to just now, so it is open');
+  fs.rmSync(root, { recursive: true, force: true });
+});

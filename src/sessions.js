@@ -134,7 +134,7 @@ export function claudeProvider({ claudeBin = 'claude', cwd, background = true, i
       const where = session.kind === 'background' ? 'background' : 'window';
       return {
         file: process.execPath,
-        args: [VIEWER, 'claude', findTranscript(session.sessionId, session.cwd), session.name, where],
+        args: [VIEWER, 'claude', findTranscript(session.sessionId || session.id, session.cwd), session.name, where],
       };
     },
     /** The session itself, live, for talking to it. Only background agents can be opened. */
