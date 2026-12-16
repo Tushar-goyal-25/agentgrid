@@ -23,6 +23,11 @@ PL="$APP/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string com.agentgrid.app "$PL"
 plutil -replace CFBundleName -string agentgrid "$PL"
 plutil -replace CFBundleDisplayName -string agentgrid "$PL"
+# Without these macOS refuses, without asking, any read of the Desktop, Documents or
+# Downloads folders: where agentgrid's code and your projects usually are.
+plutil -replace NSDesktopFolderUsageDescription -string "agentgrid runs your agents in your projects, and its own code, from here." "$PL"
+plutil -replace NSDocumentsFolderUsageDescription -string "agentgrid runs your agents in your projects here." "$PL"
+plutil -replace NSDownloadsFolderUsageDescription -string "agentgrid runs your agents in your projects here." "$PL"
 # The app it runs: a stub that loads agentgrid from this folder.
 mkdir -p "$APP/Contents/Resources/app"
 cat > "$APP/Contents/Resources/app/package.json" <<JSON
@@ -38,4 +43,5 @@ touch "$APP" "$APP/Contents" "$PL"
 codesign --force --deep -s - "$APP" >/dev/null 2>&1
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" 2>/dev/null || true
 echo "Made $APP. Open it with:  open \"$APP\"   then right-click its Dock icon, Options, Keep in Dock."
-echo "The first notification asks whether agentgrid may send them: allow it."
+echo "macOS asks once whether agentgrid may use your Desktop (and Documents) folder, and"
+echo "whether it may send notifications: allow both."
