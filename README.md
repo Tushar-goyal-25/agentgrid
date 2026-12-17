@@ -61,10 +61,17 @@ agentgrid's code from the clone, so after a `git pull` just restart it; run
 ## Install
 
 ```sh
-npm install -g agentgrid
+git clone https://github.com/Tushar-goyal-25/agentgrid.git
+cd agentgrid
+npm install
+npm link          # puts agentgrid and agentgrid-app on your PATH
 ```
 
-Needs Node 20 or later and macOS or Linux. Claude Code (with `claude agents`) is
+Without `npm link` (it needs admin rights where Node is installed system-wide), run
+`npm start` for the terminal grid or `npm run app` for the app from the clone.
+
+Needs Node 20 or later and macOS or Linux. On Linux, `npm install` compiles node-pty, so
+you also need Python 3, make and a C++ compiler. Claude Code (with `claude agents`) is
 needed only to see its background agents.
 
 ## Try it without Claude Code
