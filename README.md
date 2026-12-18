@@ -160,8 +160,11 @@ first).
 ### Blank tile for a video
 
 In the app (⌘E or the Blank tile button) it is always the same small 16:9 rectangle,
-400 × 225, about a picture-in-picture video's size, in the bottom-right corner. Only
-the tiles beside it make room.
+400 × 225, about a picture-in-picture video's size, in the bottom-right corner, and the
+tiles fit around it with nothing left empty. In the grid the bottom row takes its
+height and its tiles sit to its left; in main + side the side column's tiles share the
+height above it. Where the tiles above it are wider than the video (one row of tiles,
+or a wide side column), the blank widens to line up with them.
 
 In the terminal grid:
 `--pip` keeps the last slot in the grid empty: bottom right in the grid view, bottom of

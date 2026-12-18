@@ -4,7 +4,7 @@
 import { Terminal } from '../../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { Unicode11Addon } from '../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs';
-import { computeLayout, neighbor } from '../../src/layout.js';
+import { computeLayout, fitBlank, neighbor } from '../../src/layout.js';
 import { promptState } from '../../src/prompt.js';
 
 const api = window.agentgrid;
@@ -401,41 +401,26 @@ function render() {
   const sx = area.clientWidth / W;
   const sy = area.clientHeight / H;
   const gap = 3;
-  // Each tile's box in pixels, inside a small gap.
-  const boxes = layout.rects.map((r) => ({
-    x: Math.round(r.x * sx) + gap,
-    y: Math.round(r.y * sy) + gap,
-    w: Math.round(r.w * sx) - gap * 2,
-    h: Math.round(r.h * sy) - gap * 2,
-  }));
+  // Each tile's outer box in pixels, from its cells' edges, so neighbours meet exactly.
+  let outer = layout.rects.map((r) => {
+    const x = Math.round(r.x * sx);
+    const y = Math.round(r.y * sy);
+    return { x, y, w: Math.round((r.x + r.w) * sx) - x, h: Math.round((r.y + r.h) * sy) - y };
+  });
   // The blank tile: always the same small 16:9 rectangle, about a picture-in-picture
-  // video's size, in the bottom-right corner. Only the tile in that corner makes room.
+  // video's size, in the bottom-right corner. The tiles fit around it (see fitBlank).
   let blank = null;
   if (state.pip && n) {
-    const bw = Math.min(PIP_W, area.clientWidth - 2 * gap);
-    const bh = Math.min(PIP_H, area.clientHeight - 2 * gap);
-    blank = { x: area.clientWidth - gap - bw, y: area.clientHeight - gap - bh, w: bw, h: bh };
-    const corner = boxes.findIndex((b, i) => layout.visible.includes(i) && b.x + b.w >= area.clientWidth - gap * 2 && b.y + b.h >= area.clientHeight - gap * 2);
-    if (corner >= 0) {
-      const b = boxes[corner];
-      // Narrower if it can spare the width and still be readable, otherwise shorter.
-      if (b.w - (bw + gap * 2) >= 360 && b.h <= bh * 2.2) b.w = blank.x - gap * 2 - b.x;
-      else if (blank.y - gap * 2 - b.y >= 120) b.h = blank.y - gap * 2 - b.y;
-      else {
-        // Too short that way (the side column in main + side): squeeze the whole
-        // column above the blank tile instead.
-        const col = boxes.filter((c, i) => layout.visible.includes(i) && c.x === b.x && c.w === b.w);
-        const top = Math.min(...col.map((c) => c.y));
-        const scale = (blank.y - gap - top) / (b.y + b.h + gap - top);
-        for (const c of col) {
-          const y0 = top + (c.y - gap - top) * scale + gap;
-          const y1 = top + (c.y + c.h + gap - top) * scale - gap;
-          c.y = Math.round(y0);
-          c.h = Math.round(y1 - y0);
-        }
-      }
-    }
+    const AW = area.clientWidth;
+    const AH = area.clientHeight;
+    const fit = fitBlank(outer, layout.visible, AW, AH, state.view, Math.min(PIP_W + gap * 2, AW), Math.min(PIP_H + gap * 2, AH));
+    outer = fit.rects;
+    blank = fit.blank;
   }
+  // Inside a small gap.
+  const inset = (b) => ({ x: b.x + gap, y: b.y + gap, w: b.w - gap * 2, h: b.h - gap * 2 });
+  const boxes = outer.map(inset);
+  if (blank) blank = inset(blank);
   const px = (b) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${Math.max(0, b.w)}px`, height: `${Math.max(0, b.h)}px` });
   for (const [id, t] of tiles) {
     const i = state.order.indexOf(id);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { capacity, computeLayout, neighbor, VIEWS } from '../src/layout.js';
+import { capacity, computeLayout, fitBlank, neighbor, VIEWS } from '../src/layout.js';
 
 // The frame is only correct if tiles and dividers cover every cell exactly once:
 // a gap leaves stale text on screen, an overlap draws one agent over another.
@@ -121,4 +121,53 @@ test('capacity grows with the window and keeps every tile readable', () => {
     }
   }
   assert.equal(capacity(200, 55, 'single', false), capacity(200, 55, 'grid', false), 'one-agent view pages like the grid');
+});
+
+// The app's blank tile is a fixed size: the tiles must fit around it with nothing left
+// empty beside it (one tile shrinking alone used to leave a gap the video did not fill).
+test('tiles fit around the app\'s fixed-size blank tile, leaving no empty space beside it', () => {
+  const BW = 406;
+  const BH = 231;
+  for (const [AW, AH] of [[1440, 820], [2560, 1400], [1000, 640], [1728, 1040]]) {
+    const W = Math.floor(AW / 8);
+    const H = Math.floor(AH / 17);
+    for (const view of VIEWS) {
+      for (let n = 1; n <= 10; n++) {
+        const layout = computeLayout(n, W, H, view, 0);
+        const sx = AW / W;
+        const sy = AH / H;
+        const outer = layout.rects.map((r) => {
+          const x = Math.round(r.x * sx);
+          const y = Math.round(r.y * sy);
+          return { x, y, w: Math.round((r.x + r.w) * sx) - x, h: Math.round((r.y + r.h) * sy) - y };
+        });
+        const { rects, blank } = fitBlank(outer, layout.visible, AW, AH, view, BW, BH);
+        const where = `${view} n=${n} ${AW}x${AH}`;
+        const shown = layout.visible.map((i) => rects[i]);
+        assert.equal(blank.y, AH - BH, `${where}: the blank keeps its height`);
+        assert.equal(blank.x + blank.w, AW, `${where}: the blank sits in the corner`);
+        assert.ok(blank.w >= BW, `${where}: the blank is never narrower than the video`);
+        const meet = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        for (const [k, a] of shown.entries()) {
+          assert.ok(a.w > 0 && a.h > 0 && a.x >= 0 && a.y >= 0 && a.x + a.w <= AW && a.y + a.h <= AH, `${where}: tile ${k} is inside the area`);
+          assert.ok(!meet(a, blank), `${where}: tile ${k} is under the blank`);
+          shown.slice(k + 1).forEach((b, j) => assert.ok(!meet(a, b), `${where}: tiles ${k} and ${k + j + 1} overlap`));
+        }
+        // Straight above the blank, the nearest tile ends right at its top: no strip between.
+        for (let x = blank.x; x < AW; x += 4) {
+          const over = shown.filter((a) => a.x <= x && x < a.x + a.w);
+          if (over.length) assert.equal(Math.max(...over.map((a) => a.y + a.h)), blank.y, `${where}: a tile stops short of the blank at x=${x}`);
+        }
+        // Just left of the blank, tiles run beside it all the way down: no empty space there.
+        if (blank.x > 0) {
+          for (let y = blank.y; y < AH; y += 4) {
+            assert.ok(
+              shown.some((a) => a.x + a.w <= blank.x && a.x + a.w >= blank.x - 16 && a.y <= y && y < a.y + a.h),
+              `${where}: empty space beside the blank at y=${y}`,
+            );
+          }
+        }
+      }
+    }
+  }
 });

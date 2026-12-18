@@ -134,6 +134,103 @@ function place(n, W, H, view, focus, lastIsBlank) {
   return { rects, visible: rects.map((_, k) => k), dividers };
 }
 
+// The app's blank tile is a fixed size, so the tiles fit around it. Below these (in
+// pixels) a tile shows too little of its agent, and a gentler fit is tried.
+const FIT_MIN_W = 240;
+const FIT_MIN_H = 100;
+
+/**
+ * Make room for the app's blank tile: a fixed-size box, about a picture-in-picture
+ * video's, in the bottom-right corner of a W x H pixel area. The tiles are fitted
+ * around it so their edges line up with it and no space is left empty beside it.
+ *
+ * - Grid of two rows or more: the bottom row takes the blank's height and its tiles
+ *   share the width to its left; the rows above share the rest of the height.
+ * - Otherwise (main + side, one row, or no room for that): the tiles above the blank
+ *   share the height above it, and the blank is as wide as they are. In main + side
+ *   that is the side column, widened first if it is narrower than the blank.
+ *
+ * @param {{x:number,y:number,w:number,h:number}[]} rects each tile's outer box in
+ *   pixels (no gap), together covering the area, as computeLayout lays them out
+ * @param {number[]} visible the tiles shown; only these move
+ * @param {'grid'|'main'|'single'} view
+ * @param {number} bw the blank's outer width
+ * @param {number} bh the blank's outer height
+ * @returns {{ rects: object[], blank: {x:number,y:number,w:number,h:number} }}
+ */
+export function fitBlank(rects, visible, W, H, view, bw, bh) {
+  const out = rects.map((r) => r && { ...r });
+  const shown = visible.filter((i) => out[i]);
+  const bx = Math.max(0, W - bw);
+  const by = Math.max(0, H - bh);
+  const x1 = (r) => r.x + r.w;
+  const y1 = (r) => r.y + r.h;
+  // Moves an edge from a range [0, from] to [0, to]: neighbours keep meeting exactly.
+  const scale = (v, from, to) => (from ? Math.round((v * to) / from) : 0);
+  const blank = { x: bx, y: by, w: W - bx, h: H - by };
+
+  if (view === 'grid' && shown.length > 1) {
+    const lastY = Math.max(...shown.map((i) => out[i].y));
+    const bottom = shown.filter((i) => out[i].y === lastY);
+    const above = shown.filter((i) => out[i].y !== lastY);
+    const fits =
+      lastY > 0 &&
+      bottom.every((i) => scale(x1(out[i]), W, bx) - scale(out[i].x, W, bx) >= FIT_MIN_W) &&
+      above.every((i) => scale(y1(out[i]), lastY, by) - scale(out[i].y, lastY, by) >= FIT_MIN_H);
+    if (fits) {
+      for (const i of above) {
+        const r = out[i];
+        const top = scale(r.y, lastY, by);
+        r.h = scale(y1(r), lastY, by) - top;
+        r.y = top;
+      }
+      for (const i of bottom) {
+        const r = out[i];
+        const left = scale(r.x, W, bx);
+        r.w = scale(x1(r), W, bx) - left;
+        r.x = left;
+        r.y = by;
+        r.h = H - by;
+      }
+      return { rects: out, blank };
+    }
+  }
+
+  if (view === 'main') {
+    // The side column (the tiles reaching the right edge) is at least as wide as the
+    // blank: the main tile gives up the difference.
+    const side = shown.filter((i) => x1(out[i]) >= W);
+    const left = Math.min(...side.map((i) => out[i].x));
+    if (side.length && left > bx) {
+      for (const i of shown) {
+        const r = out[i];
+        if (side.includes(i)) {
+          r.w = x1(r) - bx;
+          r.x = bx;
+        } else if (x1(r) <= left) r.w = Math.max(0, r.w - (left - bx));
+      }
+    }
+  }
+
+  // The tiles above the blank: every tile reaching into its width, and then every tile
+  // reaching into theirs, so none of them can move up into a tile left out.
+  let left = bx;
+  let above = [];
+  for (;;) {
+    above = shown.filter((i) => x1(out[i]) > left);
+    const next = Math.min(left, ...above.map((i) => out[i].x));
+    if (next === left) break;
+    left = next;
+  }
+  for (const i of above) {
+    const r = out[i];
+    const top = scale(r.y, H, by);
+    r.h = scale(y1(r), H, by) - top;
+    r.y = top;
+  }
+  return { rects: out, blank: { x: left, y: by, w: W - left, h: H - by } };
+}
+
 /**
  * The pane you land on when moving focus in a direction, or -1 when there is none.
  * Prefers a pane that actually lines up with the current one over a nearer diagonal.
