@@ -5,6 +5,7 @@ import { Terminal } from '../../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { Unicode11Addon } from '../../node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs';
 import { computeLayout, neighbor } from '../../src/layout.js';
+import { promptState } from '../../src/prompt.js';
 
 const api = window.agentgrid;
 const $ = (sel) => document.querySelector(sel);
@@ -78,6 +79,12 @@ function makeTile(s) {
     e.stopPropagation();
     refreshTile(s.id);
   });
+  const renameBtn = el('button', 'rename', '✎');
+  renameBtn.title = 'Rename this tile (⌘⇧R)';
+  renameBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    startRename(s.id);
+  });
   const zoom = el('button', 'zoom', 'Full');
   const close = el('button', '', '✕');
   toMain.title = 'Put this agent in the main spot (⌘⇧↩)';
@@ -87,7 +94,7 @@ function makeTile(s) {
   });
   zoom.title = 'Fill the window (⌘↩)';
   close.title = 'Hide this tile, or close an agent started here (⌘W)';
-  head.append(num, name, cwd, status, toMain, redo, zoom, close);
+  head.append(num, name, cwd, status, toMain, renameBtn, redo, zoom, close);
   const body = el('div', 'body');
   const note = el('div', 'note');
   note.hidden = true;
@@ -119,14 +126,25 @@ function makeTile(s) {
     if (e.metaKey) return false;
     // In a live Claude session, ← on an empty input line would leave for Claude's own
     // agent list and change this tile's session. It opens agentgrid's list instead.
-    if (e.type === 'keydown' && e.key === 'ArrowLeft' && !e.shiftKey && !e.altKey && !e.ctrlKey && isLiveClaude(t.session) && promptEmpty(term)) {
-      openList();
-      return false;
+    if (e.key === 'ArrowLeft' && !e.shiftKey && !e.altKey && !e.ctrlKey && t.session.claude && !t.exited) {
+      if (e.type !== 'keydown') return !t.leftHeld;
+      if (t.leftHeld) return false;
+      const box = promptState(term);
+      if (box === true) {
+        openList();
+        return false;
+      }
+      // Just opened or redrawn, the box is not drawn yet: wait for it rather than let the
+      // key reach Claude, which would take it as ← on an empty box.
+      if (box === null && Date.now() - t.drawnAt < 2500) {
+        leftOnceDrawn(t);
+        return false;
+      }
     }
     return true;
   });
 
-  const t = { el: root, head, num, name, cwd, status, note, body, term, fit, opened: false, exited: false, session: s, over: null };
+  const t = { el: root, head, num, name, cwd, status, note, body, term, fit, opened: false, exited: false, session: s, over: null, drawnAt: Date.now(), leftHeld: false };
   term.onData((d) => {
     if (t.exited) {
       if (d.includes('\r')) restart(s.id);
@@ -180,17 +198,68 @@ function makeTile(s) {
   return t;
 }
 
-const isLiveClaude = (s) => s.kind === 'background' && !s.watch && !s.launched;
+/**
+ * ← pressed while a Claude tile is still drawing its screen: decide once the input box
+ * shows. Empty, it opens agentgrid's list; otherwise the key goes to Claude as pressed.
+ */
+function leftOnceDrawn(t) {
+  t.leftHeld = true;
+  const until = Date.now() + 1200;
+  const check = () => {
+    if (t.exited || !tiles.has(t.session.id)) return void (t.leftHeld = false);
+    const box = promptState(t.term);
+    if (box === null && Date.now() < until) return void setTimeout(check, 40);
+    t.leftHeld = false;
+    if (box === true) return openList();
+    const appKeys = t.term.modes.applicationCursorKeysMode;
+    api.send({ t: 'input', id: t.session.id, d: appKeys ? '\x1bOD' : '\x1b[D' });
+  };
+  setTimeout(check, 40);
+}
 
-/** True when a Claude session's input line (❯ just under a rule) has nothing typed. */
-function promptEmpty(term) {
-  const b = term.buffer.active;
-  const rows = [];
-  for (let y = 0; y < term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
-  for (let y = rows.length - 1; y > 0; y--) {
-    if (/^\s*❯/.test(rows[y]) && /^\s*─{6,}/.test(rows[y - 1])) return rows[y].replace(/^\s*❯/, '').trim() === '';
-  }
-  return false;
+/**
+ * Rename a tile in place: its name becomes a box. Enter (or clicking away) keeps it, Esc
+ * leaves it as it was, and an empty name gives the tile back its own.
+ */
+function startRename(id) {
+  const t = tiles.get(id);
+  if (!t || t.renaming || !$('#modal').hidden) return;
+  t.renaming = true;
+  const input = el('input', 'renameInput');
+  input.type = 'text';
+  input.maxLength = 80;
+  input.value = t.session.name;
+  input.placeholder = 'Empty puts its own name back';
+  t.name.hidden = true;
+  t.name.after(input);
+  const done = (keep) => {
+    if (!t.renaming) return;
+    t.renaming = false;
+    const name = input.value.replace(/\s+/g, ' ').trim();
+    input.remove();
+    t.name.hidden = false;
+    if (keep && name !== t.session.name) {
+      api.send({ t: 'rename', id, name });
+      if (name) {
+        t.session = { ...t.session, name };
+        render();
+      }
+    }
+    // After the key is over: moved during it, the rest of an Enter would reach the agent.
+    setTimeout(() => setFocus(id), 0);
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+    e.preventDefault();
+    done(e.key === 'Enter');
+  });
+  input.addEventListener('blur', () => done(true));
+  // Double-clicking a word in the box selects it: not the title bar's zoom.
+  input.addEventListener('dblclick', (e) => e.stopPropagation());
+  input.addEventListener('mousedown', (e) => e.stopPropagation());
+  setFocus(id, false);
+  input.focus();
+  input.select();
 }
 
 function fitTile(id) {
@@ -225,6 +294,7 @@ function refreshTile(id) {
   if (!t || !t.opened || t.exited) return;
   const { cols, rows } = t.term;
   t.term.reset();
+  t.drawnAt = Date.now();
   api.send({ t: 'resize', id, cols: Math.max(2, cols - 1), rows });
   setTimeout(() => api.send({ t: 'resize', id, cols, rows }), 120);
 }
@@ -252,6 +322,7 @@ function restart(id) {
   t.over?.remove();
   t.over = null;
   t.term.reset();
+  t.drawnAt = Date.now();
   api.send({ t: 'restart', id, cols: t.term.cols, rows: t.term.rows });
 }
 
@@ -402,11 +473,17 @@ function renderTabs() {
 
 // ─────────────────────────────── focus and views ───────────────────────────────
 
+/** Tell the helper what is focused and in the main spot: it reopens them that way. */
+function reportUi() {
+  api.send({ t: 'ui', focus: state.focusId, main: state.view === 'main' ? state.mainId : null });
+}
+
 function setFocus(id, takeKeys = true) {
   if (!id || !tiles.has(id)) return;
   const changed = state.focusId !== id;
   state.focusId = id;
   if (changed) {
+    reportUi();
     if (state.view === 'single') render();
     else {
       for (const [tid, t] of tiles) t.el.classList.toggle('focused', tid === id);
@@ -428,6 +505,7 @@ function setView(view) {
   localStorage.setItem('view', view);
   render();
   setFocus(state.focusId);
+  reportUi();
 }
 
 function makeMain(id = state.focusId) {
@@ -435,6 +513,7 @@ function makeMain(id = state.focusId) {
   state.mainId = id;
   render();
   setFocus(id);
+  reportUi();
 }
 
 function toggleZoom() {
@@ -496,7 +575,23 @@ function applySessions(list) {
 let pendingFocus = null;
 
 api.onHost((msg) => {
-  if (msg.t === 'sessions') {
+  if (msg.t === 'hello') {
+    // A new helper: the tiles of the one before have nothing behind them any more.
+    for (const t of tiles.values()) {
+      t.term.dispose();
+      t.el.remove();
+    }
+    tiles.clear();
+    state.order = [];
+    render();
+  } else if (msg.t === 'restored') {
+    if (msg.main && tiles.has(msg.main)) {
+      state.mainId = msg.main;
+      render();
+    }
+    if (msg.focus && tiles.has(msg.focus)) setFocus(msg.focus);
+    if (msg.count) flash(`Reopened ${msg.count} agent${msg.count === 1 ? '' : 's'} from last time`);
+  } else if (msg.t === 'sessions') {
     applySessions(msg.list);
     if (msg.warning) flash(msg.warning, true, 8000);
   } else if (msg.t === 'data') {
@@ -520,6 +615,7 @@ api.onHost((msg) => {
     drawSettings(msg);
   } else if (msg.t === 'history') {
     list.history = msg.list;
+    list.loaded = true;
     if (!$('#modal').hidden && $('#modal').dataset.kind === 'list') drawList();
   } else if (msg.t === 'goto') {
     if (tiles.has(msg.id) && !msg.later) goTo(msg.id);
@@ -567,7 +663,7 @@ function openLaunch() {
 // Running sessions first, then every past one, Claude Code and Codex together. A running
 // one goes to its tile; a past one opens again in a new tile, in its own folder.
 
-const list = { cursor: 0, filter: 'all', query: '', history: [], rows: [] };
+const list = { cursor: 0, filter: 'all', query: '', history: [], loaded: false, rows: [] };
 
 function openList() {
   const m = $('#modal');
@@ -639,7 +735,7 @@ function drawList(focusSearch = false) {
     const title = r.kind === 'running' ? 'Running' : 'History';
     if (title !== section) {
       section = title;
-      rows.append(el('div', 'section', title === 'History' && !list.history.length ? 'History · loading…' : title));
+      rows.append(el('div', 'section', title));
     }
     const row = el('div', `row${i === list.cursor ? ' cur' : ''}`);
     const x = r.kind === 'running' ? r.s : r.h;
@@ -664,7 +760,8 @@ function drawList(focusSearch = false) {
     row.addEventListener('click', () => pick(r));
     rows.append(row);
   });
-  if (!list.rows.length) rows.append(el('div', 'none', list.query ? 'Nothing matches.' : 'No sessions yet.'));
+  if (!list.loaded) rows.append(el('div', 'section', 'History · loading…'));
+  else if (!list.rows.length) rows.append(el('div', 'none', list.query ? 'Nothing matches.' : 'No sessions yet.'));
   d.append(rows, el('div', 'hint', 'Type to search · ↑↓ and Enter, or click · Tab switches All / Claude / Codex · Esc closes'));
   m.append(d);
   rows.querySelector('.row.cur')?.scrollIntoView({ block: 'nearest' });
@@ -812,6 +909,8 @@ document.addEventListener(
     }
     if (!m.hidden && m.dataset.kind === 'settings' && e.key === 'Escape') return closeModal();
     if (!m.hidden || !e.metaKey) return;
+    // Typing a tile's name: ⌘ arrows move in the text, not between tiles.
+    if (document.activeElement?.classList.contains('renameInput')) return;
     // ⌘1 to ⌘9: that tile. ⌘ arrows: the tile in that direction.
     if (/^[1-9]$/.test(e.key) && !e.shiftKey) {
       e.preventDefault();
@@ -830,6 +929,10 @@ api.onCommand((c) => {
   if (c.t === 'launch') openLaunch();
   else if (c.t === 'list') openList();
   else if (c.t === 'close') closeTile();
+  else if (c.t === 'rename') {
+    if (state.focusId) startRename(state.focusId);
+    else flash('No tile to rename');
+  }
   else if (c.t === 'cycle') cycle(c.step);
   else if (c.t === 'view') setView(c.view);
   else if (c.t === 'zoom') toggleZoom();

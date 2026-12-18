@@ -32,19 +32,57 @@ export function shellLine(cmd) {
 export function dropTwins(everyone, pidOf) {
   const started = everyone.filter((s) => s.launched);
   const pids = new Set(started.map((s) => pidOf(s.id)).filter(Boolean).map(String));
-  const twins = new Set();
-  for (const l of started.filter((x) => x.program === 'codex')) {
+  const twins = new Set([...codexTwins(everyone).values()].map((s) => s.id));
+  return everyone.filter((s) => s.launched || !(twins.has(s.id) || (s.pid && pids.has(String(s.pid)))));
+}
+
+/** Each Codex started here -> the session Codex itself reports for it. */
+function codexTwins(everyone) {
+  const found = new Map();
+  const taken = new Set();
+  for (const l of everyone.filter((x) => x.launched && x.program === 'codex')) {
     const launchedAt = Math.floor(Number(l.startedAt) / 1000);
     const match = everyone.find(
       (s) =>
         String(s.id).startsWith('codex-') &&
-        !twins.has(s.id) &&
+        !taken.has(s.id) &&
         s.cwd === l.cwd &&
         Math.abs((Number(s.startedAt) || 0) - launchedAt) < 15000,
     );
-    if (match) twins.add(match.id);
+    if (match) {
+      taken.add(match.id);
+      found.set(l.id, match);
+    }
   }
-  return everyone.filter((s) => s.launched || !(twins.has(s.id) || (s.pid && pids.has(String(s.pid)))));
+  return found;
+}
+
+/**
+ * Each agent started here -> the session Claude Code or Codex reports for the same
+ * program. That session knows which conversation the tile holds, which is what lets the
+ * tile be opened on it again after the app is closed.
+ * @param {object[]} everyone the full list, before `dropTwins`
+ * @param {(id: string) => number|string|undefined} pidOf the process id of a started tile
+ * @returns {Map<string, object>}
+ */
+export function twinsOf(everyone, pidOf) {
+  const found = codexTwins(everyone);
+  for (const l of everyone.filter((s) => s.launched)) {
+    const pid = pidOf(l.id);
+    if (!pid || found.has(l.id)) continue;
+    const match = everyone.find((s) => !s.launched && s.pid && String(s.pid) === String(pid));
+    if (match) found.set(l.id, match);
+  }
+  return found;
+}
+
+/** The conversation a command line opens, when it names one: `claude --resume <id>`. */
+export function resumeOf(cmd) {
+  const line = String(cmd || '').trim();
+  let m = /^(?:\S*\/)?claude\s+(?:--resume|-r)[\s=]+([0-9a-f]{8}-[0-9a-f-]{27})(?:\s|$)/i.exec(line);
+  if (m) return { tool: 'claude', sessionId: m[1] };
+  m = /^(?:\S*\/)?codex\s+resume\s+([0-9a-f]{8}-[0-9a-f-]{27})(?:\s|$)/i.exec(line);
+  return m ? { tool: 'codex', sessionId: m[1] } : null;
 }
 
 /** A short tile name for a command line: `codex resume --last` -> `codex resume`. */
@@ -84,8 +122,13 @@ export function withLaunched(base) {
     children(session) {
       return session.launched ? null : (base?.children?.(session) ?? null);
     },
-    /** Start `cmd` in a new tile. @returns the new session, or null for an empty command */
-    launch(cmd, cwd = process.cwd(), title = '') {
+    /**
+     * Start `cmd` in a new tile.
+     * @param {{ resume?: { tool: string, sessionId: string }|null }} extra the
+     *   conversation the tile holds, when it is known some other way than from `cmd`
+     * @returns the new session, or null for an empty command
+     */
+    launch(cmd, cwd = process.cwd(), title = '', extra = {}) {
       const line = String(cmd || '').trim();
       if (!line) return null;
       const n = next++;
@@ -106,9 +149,21 @@ export function withLaunched(base) {
         sub: 0,
         subRecent: 0,
         launched: true,
+        titled: Boolean(title), // named by a person or the history, not after its program
+        resume: extra.resume === undefined ? resumeOf(line) : extra.resume,
       };
+      session.baseName = session.name; // what a cleared rename goes back to
+      session.baseTitled = session.titled;
       started.push(session);
       return session;
+    },
+    /** Name a tile started here; an empty name gives it back the one it started with. */
+    rename(id, name) {
+      const s = started.find((x) => x.id === id);
+      if (!s) return false;
+      s.name = name || s.baseName;
+      s.titled = name ? true : s.baseTitled;
+      return true;
     },
     close(id) {
       const i = started.findIndex((s) => s.id === id);
@@ -130,6 +185,11 @@ export function withLaunched(base) {
     },
     get launchedCount() {
       return started.length;
+    },
+    /** The first agent started here that `test` accepts, or undefined. */
+    findStarted(test) {
+      const s = started.find(test);
+      return s ? { ...s } : undefined;
     },
   };
 }

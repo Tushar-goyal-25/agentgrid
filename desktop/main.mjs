@@ -25,6 +25,14 @@ function nodeBinary() {
 
 let win = null;
 let host = null;
+// Messages from the helper wait until the window has loaded: sent before, they are lost.
+let ready = false;
+const queue = [];
+function toWindow(msg) {
+  if (!win) return;
+  if (ready) win.webContents.send('host', msg);
+  else queue.push(msg);
+}
 
 function startHost() {
   host = spawn(nodeBinary(), [path.join(HERE, 'host.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
@@ -32,14 +40,14 @@ function startHost() {
     try {
       const msg = JSON.parse(line);
       if (msg.t === 'notify') return notify(msg);
-      win?.webContents.send('host', msg);
+      toWindow(msg);
     } catch {
       // Not a message.
     }
   });
   host.on('exit', (code) => {
     host = null;
-    win?.webContents.send('host', { t: 'flash', text: `The session helper stopped (${code}). Restarting it.` });
+    toWindow({ t: 'flash', text: `The session helper stopped (${code}). Restarting it.` });
     if (win) setTimeout(startHost, 1000);
   });
 }
@@ -54,7 +62,7 @@ function notify({ id, title, body, test }) {
     if (!win) return;
     win.show();
     win.focus();
-    if (id) win.webContents.send('host', { t: 'goto', id });
+    if (id) toWindow({ t: 'goto', id });
   });
   n.show();
 }
@@ -73,6 +81,7 @@ function menu() {
       submenu: [
         { label: 'New Agent…', accelerator: 'CmdOrCtrl+T', click: send('launch') },
         { label: 'Agent List…', accelerator: 'CmdOrCtrl+L', click: send('list') },
+        { label: 'Rename Tile…', accelerator: 'CmdOrCtrl+Shift+R', click: send('rename') },
         { label: 'Hide or Close Tile', accelerator: 'CmdOrCtrl+W', click: send('close') },
         { type: 'separator' },
         { label: 'Next Tile', accelerator: 'CmdOrCtrl+]', click: send('cycle', { step: 1 }) },
@@ -122,6 +131,10 @@ app.whenReady().then(() => {
     show: !process.env.AGENTGRID_SHOT,
     paintWhenInitiallyHidden: true,
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: false },
+  });
+  win.webContents.on('did-finish-load', () => {
+    ready = true;
+    for (const msg of queue.splice(0)) win?.webContents.send('host', msg);
   });
   win.loadFile(path.join(HERE, 'ui', 'index.html'));
   // For checking the window without a person: AGENTGRID_SHOT=<file.png> saves what it

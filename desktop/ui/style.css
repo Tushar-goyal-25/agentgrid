@@ -40,6 +40,8 @@ button.primary { background: #2f5d8f; border-color: #3d73ad; }
 .tile.focused .head { background: color-mix(in srgb, var(--edge) 16%, #19191e); }
 .head .num { color: var(--edge); font-weight: 700; }
 .head .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head .renameInput { flex: 0 1 18rem; min-width: 6rem; height: 20px; padding: 0 6px; font: 600 13px -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; background: #141418; border: 1px solid var(--edge, var(--line)); border-radius: 4px; outline: none; user-select: text; }
+.head .renameInput::placeholder { color: var(--dim); font-weight: 400; }
 .head .cwd { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
 .head .status { white-space: nowrap; padding: 1px 7px; border-radius: 10px; font-size: 11.5px; background: #26262d; color: var(--dim); }
 .head .status.waiting { background: var(--waiting); color: #111; font-weight: 600; }

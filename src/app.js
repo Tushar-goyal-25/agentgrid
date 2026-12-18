@@ -20,6 +20,7 @@ import { InputParser, takeKey } from './input.js';
 import { renderBufferRow } from './render.js';
 import { statusOf } from './sessions.js';
 import { dropTwins } from './launched.js';
+import { promptState } from './prompt.js';
 import { copyToClipboard } from './clipboard.js';
 import { canOpenWindows, openWindow } from './windows.js';
 import { attachedElsewhere, focusProcess } from './focus.js';
@@ -1560,15 +1561,9 @@ export class App {
     return true;
   }
 
-  /** True when a Claude session's input line (`❯` between two rules) has nothing typed. */
+  /** True when a Claude session's input box shows with nothing typed (its own hint aside). */
   promptEmpty(pane) {
-    const b = pane.term.buffer.active;
-    const rows = [];
-    for (let y = 0; y < pane.term.rows; y++) rows.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '');
-    for (let y = rows.length - 1; y > 0; y--) {
-      if (/^\s*❯/.test(rows[y]) && /^\s*─{6,}/.test(rows[y - 1])) return rows[y].replace(/^\s*❯/, '').trim() === '';
-    }
-    return false;
+    return promptState(pane.term) === true;
   }
 
   /** A session's own colour: the first one not already taken by a session on screen. */

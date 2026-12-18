@@ -26,12 +26,21 @@ the tile you are in; the app's own keys all use ⌘.
 | ⌘G / ⌘⇧M / ⌘↩ | Grid / main + side / full window |
 | ⌘⇧↩, or Make main on a side tile | That agent to the main spot of main + side |
 | ⌘T | Start an agent (claude, codex, claude --resume, a shell, anything) |
-| ⌘L, or ← on an empty Claude input line | Every session, running and past, Claude and Codex: search, go to one, or open a past one in a new tile |
+| ⌘L, or ← on an empty Claude input line | Every session, running and past, Claude and Codex: search, go to one, or open a past one in a new tile. ← here never opens Claude's own agent list, which would change the tile's session |
+| ⌘⇧R, or ✎ on a tile | Rename the tile: Enter keeps it, Esc cancels, empty puts its own name back. The name stays with that conversation (in the history too) and when the app reopens; Claude Code and Codex keep their own names |
 | ⌘W | Hide the tile (an agent started here is closed) |
 | ⌘E | Blank tile for a picture-in-picture video |
 | ⌘R, or ↻ | Redraw every tile, or one (also done by itself after a resize or when you come back) |
 | ⌘⌫ | Delete the line being typed (as in Mac terminals) |
 | ⌘+ / ⌘- | Bigger / smaller text |
+
+Close the app and open it again and it carries on where you left it: the same tiles, the
+same one focused. Background agents keep running meanwhile. Agents started in a tile stop
+when the app closes, so they are opened again on their own conversation (`claude --resume`,
+`codex resume`); anything with no conversation to go back to (a shell, another program)
+is run again. A tile whose program had already ended is not brought back, nor a background
+agent that stopped while the app was closed: both stay in the session list (⌘L). What
+was on screen is kept in `~/.config/agentgrid/tiles.json`.
 
 Notifications (🔔 or ⌘,): a Mac notification when an agent needs you, finishes or
 fails while you are in another app (click it to go to that tile), and the same on
